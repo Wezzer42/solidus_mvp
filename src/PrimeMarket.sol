@@ -1,0 +1,204 @@
+// SPDX-License-Identifier: MIT
+pragma solidity ^0.8.24;
+
+import {IFlowToken} from "./interfaces/IFlowToken.sol";
+import {IPrimeToken} from "./interfaces/IPrimeToken.sol";
+import {Reserve} from "./Reserve.sol";
+
+contract PrimeMarket {
+    IFlowToken public immutable flow;
+    IPrimeToken public immutable prime;
+    Reserve public immutable reserve;
+
+    uint256 public immutable baseEmissionBps;
+    uint256 public immutable circulationRewardBps;
+    uint256 public immutable saturationPower;
+    uint256 public immutable emissionExcludedSupply;
+
+    struct PrimeSellOrder {
+        uint256 primeAmount;
+        uint256 flowPrice;
+    }
+
+    struct PrimeOrder {
+        address seller;
+        uint256 primeAmount;
+        uint256 flowPrice;
+        bool active;
+    }
+
+    mapping(address => PrimeSellOrder) public sellOrders;
+    uint256 public nextOrderId = 1;
+    mapping(uint256 => PrimeOrder) public orders;
+    mapping(address => uint256) public activeOrderIdOf;
+
+    event PrimeEmitted(address indexed account, uint256 flowVolume, uint256 primeAmount, uint256 supplyRatioBps);
+    event PrimeSellOrderPlaced(uint256 indexed orderId, address indexed seller, uint256 primeAmount, uint256 flowPrice);
+    event PrimeSellOrderCancelled(uint256 indexed orderId, address indexed seller);
+    event PrimeSettledPeerToPeer(
+        uint256 indexed orderId, address indexed buyer, address indexed seller, uint256 primeAmount, uint256 flowPrice
+    );
+    event PrimeRedeemedThroughMarket(address indexed account, uint256 primeAmount, uint256 flowReleased);
+
+    error OnlyFlow();
+    error InvalidOrder();
+    error InsufficientPrime();
+    error SaturationPowerTooHigh();
+    error ReentrantCall();
+    error SelfTrade();
+    error PriceBelowRedemptionValue();
+    error EmissionExcludedSupplyTooHigh();
+
+    bool private locked;
+    bool private settlingOrder;
+
+    constructor(
+        IFlowToken flow_,
+        IPrimeToken prime_,
+        Reserve reserve_,
+        uint256 baseEmissionBps_,
+        uint256 circulationRewardBps_,
+        uint256 saturationPower_,
+        uint256 emissionExcludedSupply_
+    ) {
+        if (saturationPower_ > 10) revert SaturationPowerTooHigh();
+        if (emissionExcludedSupply_ >= prime_.cap()) revert EmissionExcludedSupplyTooHigh();
+        flow = flow_;
+        prime = prime_;
+        reserve = reserve_;
+        baseEmissionBps = baseEmissionBps_;
+        circulationRewardBps = circulationRewardBps_;
+        saturationPower = saturationPower_;
+        emissionExcludedSupply = emissionExcludedSupply_;
+    }
+
+    modifier nonReentrant() {
+        if (locked) revert ReentrantCall();
+        locked = true;
+        _;
+        locked = false;
+    }
+
+    function onFlowTransfer(address from, address, uint256 grossAmount, uint256) external {
+        if (msg.sender != address(flow)) revert OnlyFlow();
+        if (settlingOrder) return;
+        uint256 rewardVolume = (grossAmount * circulationRewardBps) / 10_000;
+        uint256 minted = _emitPrime(from, rewardVolume);
+        if (minted > 0) {
+            emit PrimeEmitted(from, rewardVolume, minted, emissionSupplyRatioBps());
+        }
+    }
+
+    function placePrimeSellOrder(uint256 primeAmount, uint256 flowPrice) external {
+        if (primeAmount == 0 || flowPrice == 0) revert InvalidOrder();
+        if (prime.balanceOf(msg.sender) < primeAmount) revert InsufficientPrime();
+        if (flowPrice < reserve.quoteRedeemFloor(primeAmount)) revert PriceBelowRedemptionValue();
+
+        uint256 previousOrderId = activeOrderIdOf[msg.sender];
+        if (previousOrderId != 0) {
+            orders[previousOrderId].active = false;
+            emit PrimeSellOrderCancelled(previousOrderId, msg.sender);
+        }
+
+        uint256 orderId = nextOrderId++;
+        sellOrders[msg.sender] = PrimeSellOrder({primeAmount: primeAmount, flowPrice: flowPrice});
+        activeOrderIdOf[msg.sender] = orderId;
+        orders[orderId] = PrimeOrder({seller: msg.sender, primeAmount: primeAmount, flowPrice: flowPrice, active: true});
+
+        emit PrimeSellOrderPlaced(orderId, msg.sender, primeAmount, flowPrice);
+    }
+
+    function cancelPrimeSellOrder() external {
+        uint256 orderId = activeOrderIdOf[msg.sender];
+        if (orderId != 0) {
+            orders[orderId].active = false;
+            delete activeOrderIdOf[msg.sender];
+        }
+        delete sellOrders[msg.sender];
+        emit PrimeSellOrderCancelled(orderId, msg.sender);
+    }
+
+    function buyPrimeFromUser(address seller) external nonReentrant {
+        if (seller == msg.sender) revert SelfTrade();
+        PrimeSellOrder memory order = sellOrders[seller];
+        if (order.primeAmount == 0 || order.flowPrice == 0) revert InvalidOrder();
+        if (prime.balanceOf(seller) < order.primeAmount) revert InsufficientPrime();
+        if (order.flowPrice < reserve.quoteRedeemFloor(order.primeAmount)) revert PriceBelowRedemptionValue();
+
+        uint256 orderId = activeOrderIdOf[seller];
+        delete sellOrders[seller];
+        delete activeOrderIdOf[seller];
+        if (orderId != 0) {
+            orders[orderId].active = false;
+        }
+
+        prime.protocolBurn(seller, order.primeAmount);
+        settlingOrder = true;
+        flow.transferFrom(msg.sender, seller, order.flowPrice);
+        settlingOrder = false;
+        prime.protocolMint(msg.sender, order.primeAmount);
+
+        emit PrimeSettledPeerToPeer(orderId, msg.sender, seller, order.primeAmount, order.flowPrice);
+    }
+
+    function redeemPrime(uint256 primeAmount) external returns (uint256 flowReleased) {
+        flowReleased = reserve.redeemPrimeFor(msg.sender, primeAmount);
+        emit PrimeRedeemedThroughMarket(msg.sender, primeAmount, flowReleased);
+    }
+
+    function redeemPrime(uint256 primeAmount, uint256 minFlowOut) external returns (uint256 flowReleased) {
+        flowReleased = reserve.redeemPrimeFor(msg.sender, primeAmount, minFlowOut);
+        emit PrimeRedeemedThroughMarket(msg.sender, primeAmount, flowReleased);
+    }
+
+    function quotePrimeForFlow(uint256 flowVolume) external view returns (uint256) {
+        return _quotePrime(flowVolume);
+    }
+
+    function supplyRatioBps() public view returns (uint256) {
+        uint256 primeCap = prime.cap();
+        if (primeCap == 0) return 10_000;
+        return (prime.totalSupply() * 10_000) / primeCap;
+    }
+
+    function emissionSupplyRatioBps() public view returns (uint256) {
+        uint256 emissionCap = prime.cap() - emissionExcludedSupply;
+        if (emissionCap == 0) return 10_000;
+        uint256 emissionSupply = _emissionSupply();
+        return (emissionSupply * 10_000) / emissionCap;
+    }
+
+    function _emitPrime(address to, uint256 flowVolume) internal returns (uint256 minted) {
+        minted = _quotePrime(flowVolume);
+        if (minted > 0) {
+            prime.protocolMint(to, minted);
+        }
+    }
+
+    function _quotePrime(uint256 flowVolume) internal view returns (uint256) {
+        uint256 primeCap = prime.cap();
+        uint256 primeSupply = prime.totalSupply();
+        if (flowVolume == 0 || primeSupply >= primeCap) return 0;
+
+        uint256 rawEmission = (flowVolume * baseEmissionBps) / 10_000;
+        uint256 emissionCap = primeCap - emissionExcludedSupply;
+        uint256 emissionSupply = _emissionSupply();
+        if (emissionSupply >= emissionCap) return 0;
+
+        uint256 remainingBps = ((emissionCap - emissionSupply) * 10_000) / emissionCap;
+        uint256 saturationBps = 10_000;
+        for (uint256 i = 0; i < saturationPower; i++) {
+            saturationBps = (saturationBps * remainingBps) / 10_000;
+        }
+
+        uint256 saturatedEmission = (rawEmission * saturationBps) / 10_000;
+        uint256 availableCap = primeCap - primeSupply;
+        return saturatedEmission < availableCap ? saturatedEmission : availableCap;
+    }
+
+    function _emissionSupply() internal view returns (uint256) {
+        uint256 primeSupply = prime.totalSupply();
+        if (primeSupply <= emissionExcludedSupply) return 0;
+        return primeSupply - emissionExcludedSupply;
+    }
+}
