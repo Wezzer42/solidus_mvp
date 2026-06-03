@@ -19,6 +19,7 @@ contract SmokeSolidus is Script {
     address internal constant MAIN_FLOW = 0xBC9c05E0397Ab2C52F08a3F86a13541AC5045F60;
     address internal constant MAIN_PRIME = 0x90a0535cB8Fbe144E4b975E4ba8570760074d374;
     address internal constant MAIN_RESERVE = 0x7501418DbBC6fBB8a7f60BACd07b02C13786bE66;
+    address internal constant MAIN_MARKET = 0xBFcA4aBD77c90E355C6e257cb619F5562c4FeD3f;
 
     address internal constant ALICE = address(0xA11CE);
 

@@ -66,16 +66,16 @@ We document trade-offs openly: founder allocation, bootstrap profitability, and 
 
 ---
 
-## Try it (Base Sepolia)
+## Try it (Base Sepolia, v3)
 
-| | |
-|--|--|
-| FLOW | `0xBC9c05E0397Ab2C52F08a3F86a13541AC5045F60` |
-| PRIME | `0x90a0535cB8Fbe144E4b975E4ba8570760074d374` |
-| Reserve | `0x7501418DbBC6fBB8a7f60BACd07b02C13786bE66` |
-| PrimeMarket | `0xBFcA4aBD77c90E355C6e257cb619F5562c4FeD3f` |
+| | Address |
+|--|---------|
+| FLOW | [`0xBC9c05E0397Ab2C52F08a3F86a13541AC5045F60`](https://sepolia.basescan.org/address/0xbc9c05e0397ab2c52f08a3f86a13541ac5045f60) |
+| PRIME | [`0x90a0535cB8Fbe144E4b975E4ba8570760074d374`](https://sepolia.basescan.org/address/0x90a0535cb8fbe144e4b975e4ba8570760074d374) |
+| Reserve | [`0x7501418DbBC6fBB8a7f60BACd07b02C13786bE66`](https://sepolia.basescan.org/address/0x7501418dbbc6fbb8a7f60bacd07b02c13786be66) |
+| PrimeMarket | [`0xBFcA4aBD77c90E355C6e257cb619F5562c4FeD3f`](https://sepolia.basescan.org/address/0xbfca4abd77c90e355c6e257cb619f5562c4fed3f) |
 
-Chain ID: `84532`. UI: `frontend/` in the repo.
+Chain ID: `84532`. Protocol: [solidus_mvp](https://github.com/Wezzer42/solidus_mvp). UI: separate **solidus-frontend** repo (faucet + market).
 
 ---
 

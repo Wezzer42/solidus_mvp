@@ -12,7 +12,7 @@ Public testnet: Base Sepolia (see Live Deployment).
 Short overview: docs/LITEPAPER.md
 ```
 
-Version: MVP live-test draft
+Version: MVP live-test draft (Base Sepolia v3)
 
 ## Abstract
 
@@ -704,6 +704,17 @@ v3 — enumerable PRIME/FLOW market, dual-signal redemption, 50% reserve pre-see
 | PrimeMarket | `0xBFcA4aBD77c90E355C6e257cb619F5562c4FeD3f` | [Basescan](https://sepolia.basescan.org/address/0xbfca4abd77c90e355c6e257cb619f5562c4fed3f#code) |
 
 Chain ID: `84532` (Base Sepolia).
+
+Public UI: separate **`solidus-frontend`** repository. Configure the four contract addresses above in frontend `.env.local`.
+
+### Deprecated testnet deployments
+
+Do not use these addresses after the v3 redeploy:
+
+| Version | FlowToken | PrimeToken | Reserve | PrimeMarket |
+|---------|-----------|------------|---------|-------------|
+| v2 | `0xa0279255A3465A1e050492a06eCB23Ee77Fa3877` | `0xD3fe2b908A19a66C03d0d7E64E6A46CA909770D5` | `0xd4f50053150364e0913c7caB0b12f96864C574d1` | `0xE37302f26b2a908B3d64D4cEe5D26E815c1d484f` |
+| v1 | `0x136F24F4dBE9E14960104307Dc11AAab85B4B5C7` | `0xfe27ff725e47ABDa0D2c35c3cbB9538700f6C9f8` | `0xAC86181E356c326467140F2309eeae6c8fA84C03` | — |
 
 ## Deployment Parameters
 

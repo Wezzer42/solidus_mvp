@@ -2,7 +2,22 @@
 
 Solidity MVP for the Solidus FLOW / PRIME / RESERVE protocol on Base Sepolia.
 
-The public testnet UI lives in a separate repository: **`solidus-frontend`** (sibling checkout at `/home/azat/Projects/solidus-frontend` or your GitHub org).
+Protocol repo: [github.com/Wezzer42/solidus_mvp](https://github.com/Wezzer42/solidus_mvp)
+
+Public testnet UI lives in a separate **`solidus-frontend`** repository (not in this repo).
+
+## Live deployment (Base Sepolia, v3)
+
+Current testnet deployment: enumerable `PrimeMarket`, dual-signal redemption, 50% FLOW reserve pre-seed (`seedReserve`).
+
+| Contract | Address | Explorer |
+|----------|---------|----------|
+| FlowToken | `0xBC9c05E0397Ab2C52F08a3F86a13541AC5045F60` | [Basescan](https://sepolia.basescan.org/address/0xbc9c05e0397ab2c52f08a3f86a13541ac5045f60#code) |
+| PrimeToken | `0x90a0535cB8Fbe144E4b975E4ba8570760074d374` | [Basescan](https://sepolia.basescan.org/address/0x90a0535cb8fbe144e4b975e4ba8570760074d374#code) |
+| Reserve | `0x7501418DbBC6fBB8a7f60BACd07b02C13786bE66` | [Basescan](https://sepolia.basescan.org/address/0x7501418dbbc6fbb8a7f60bacd07b02c13786be66#code) |
+| PrimeMarket | `0xBFcA4aBD77c90E355C6e257cb619F5562c4FeD3f` | [Basescan](https://sepolia.basescan.org/address/0xbfca4abd77c90e355c6e257cb619f5562c4fed3f#code) |
+
+Chain ID: `84532`. Older v1/v2 deployments are deprecated — see [docs/WHITEPAPER.md](docs/WHITEPAPER.md#live-deployment-base-sepolia).
 
 ## Contracts
 
