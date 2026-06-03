@@ -71,6 +71,20 @@ The exchange owner can list any test ERC-20 with fixed rates, except:
 
 This keeps PRIME out of generic token exchange routes while still letting public testers trade FLOW against test currencies.
 
+### Live test exchange (Base Sepolia)
+
+| Contract | Address |
+|----------|---------|
+| TestExchange | `0xe7D2bd8519dA6Ef270a2fF03A3b491796bBd27aE` |
+| tUSD | `0xADfD79E6ceb075BC069499Cf89D6dEAA72576783` |
+| tBTC | `0xCe9ee185Bc4425497c757bbD621f305b7A93172a` |
+
+Initial liquidity:
+
+- `499,500,000 FLOW` in `TestExchange` after FLOW transfer fee;
+- `500,000,000 tUSD`;
+- `500,000,000 tBTC`.
+
 ## Run tests
 
 ```bash
