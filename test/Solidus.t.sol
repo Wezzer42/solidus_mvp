@@ -513,59 +513,88 @@ contract SolidusTest is Test {
         assertEq(flow.activeSupply() + flow.balanceOf(address(reserve)), flow.totalSupply());
     }
 
-    function testTestExchangeCannotListFlowOrPrime() public {
+    function testTestExchangeRejectsFlowOrPrimePaymentToken() public {
         TestExchange exchange = new TestExchange(IERC20Like(address(flow)), address(prime));
 
         vm.expectRevert(TestExchange.InvalidToken.selector);
-        exchange.listAsset(address(flow), 1e18, 1e18);
+        exchange.placeFlowSellOrder(address(flow), 1_000 ether, 1 ether);
 
         vm.expectRevert(TestExchange.InvalidToken.selector);
-        exchange.listAsset(address(prime), 1e18, 1e18);
+        exchange.placeFlowSellOrder(address(prime), 1_000 ether, 1 ether);
     }
 
-    function testTestExchangeSellsFlowForTestCurrency() public {
+    function testTestExchangeFlowOrderCanUseAnyErc20TestCurrency() public {
         TestExchange exchange = new TestExchange(IERC20Like(address(flow)), address(prime));
-        TestToken testUsd = new TestToken("Solidus Test USD", "tUSD", 1_000_000 ether);
+        TestToken testCoin = new TestToken("Any Test Coin", "TEST", 1_000_000 ether);
 
-        exchange.listAsset(address(testUsd), 1e18, 1e18);
-        testUsd.transfer(address(exchange), 100_000 ether);
         flow.transfer(alice, 10_000 ether);
+        testCoin.transfer(bob, 1_000 ether);
 
         uint256 flowAmount = 1_000 ether;
-        uint256 expectedFee = (flowAmount * flow.transferFeeBps()) / 10_000;
-        uint256 expectedActualFlowIn = flowAmount - expectedFee;
+        uint256 paymentAmount = 250 ether;
 
         vm.prank(alice);
         flow.approve(address(exchange), flowAmount);
         vm.prank(alice);
-        uint256 tokenOut = exchange.sellFlow(address(testUsd), flowAmount, expectedActualFlowIn);
+        uint256 orderId = exchange.placeFlowSellOrder(address(testCoin), flowAmount, paymentAmount);
 
-        assertEq(tokenOut, expectedActualFlowIn);
-        assertEq(testUsd.balanceOf(alice), expectedActualFlowIn);
-        assertEq(flow.balanceOf(address(exchange)), expectedActualFlowIn);
-        assertEq(prime.balanceOf(address(exchange)), 0, "selling FLOW should not give PRIME to exchange");
+        (address seller, address paymentToken, uint256 listedFlow, uint256 listedPayment, bool active) =
+            exchange.orders(orderId);
+        assertEq(seller, alice);
+        assertEq(paymentToken, address(testCoin));
+        assertEq(listedFlow, flowAmount);
+        assertEq(listedPayment, paymentAmount);
+        assertTrue(active);
+
+        vm.prank(bob);
+        testCoin.approve(address(exchange), paymentAmount);
+        vm.prank(bob);
+        exchange.fillFlowSellOrder(orderId);
+
+        uint256 buyerFlowOut = flowAmount - ((flowAmount * flow.transferFeeBps()) / 10_000);
+        assertEq(flow.balanceOf(bob), buyerFlowOut);
+        assertEq(testCoin.balanceOf(alice), paymentAmount);
+        assertEq(prime.balanceOf(address(exchange)), 0, "exchange should not receive PRIME");
     }
 
-    function testTestExchangeBuysFlowWithTestCurrency() public {
+    function testTestExchangeFlowOrderCanUseNativeTestEth() public {
         TestExchange exchange = new TestExchange(IERC20Like(address(flow)), address(prime));
-        TestToken testUsd = new TestToken("Solidus Test USD", "tUSD", 1_000_000 ether);
 
-        exchange.listAsset(address(testUsd), 1e18, 1e18);
-        flow.transfer(address(exchange), 10_000 ether);
-        testUsd.transfer(alice, 1_000 ether);
+        flow.transfer(alice, 10_000 ether);
+        vm.deal(bob, 10 ether);
 
-        uint256 tokenAmount = 1_000 ether;
-        uint256 expectedFee = (tokenAmount * flow.transferFeeBps()) / 10_000;
-        uint256 expectedFlowOut = tokenAmount - expectedFee;
+        uint256 flowAmount = 1_000 ether;
+        uint256 paymentAmount = 1 ether;
 
         vm.prank(alice);
-        testUsd.approve(address(exchange), tokenAmount);
+        flow.approve(address(exchange), flowAmount);
         vm.prank(alice);
-        uint256 flowOut = exchange.buyFlow(address(testUsd), tokenAmount, expectedFlowOut);
+        uint256 orderId = exchange.placeFlowSellOrder(address(0), flowAmount, paymentAmount);
 
-        assertEq(flowOut, expectedFlowOut);
-        assertEq(flow.balanceOf(alice), expectedFlowOut);
-        assertEq(testUsd.balanceOf(address(exchange)), tokenAmount);
+        uint256 aliceEthBefore = alice.balance;
+        vm.prank(bob);
+        exchange.fillFlowSellOrder{value: paymentAmount}(orderId);
+
+        assertEq(alice.balance, aliceEthBefore + paymentAmount);
+        (,,,, bool active) = exchange.orders(orderId);
+        assertFalse(active);
+    }
+
+    function testTestExchangeSellerCanCancelFlowOrder() public {
+        TestExchange exchange = new TestExchange(IERC20Like(address(flow)), address(prime));
+        TestToken testCoin = new TestToken("Any Test Coin", "TEST", 1_000_000 ether);
+
+        flow.transfer(alice, 10_000 ether);
+        vm.prank(alice);
+        flow.approve(address(exchange), 1_000 ether);
+        vm.prank(alice);
+        uint256 orderId = exchange.placeFlowSellOrder(address(testCoin), 1_000 ether, 250 ether);
+
+        vm.prank(alice);
+        exchange.cancelFlowSellOrder(orderId);
+
+        (,,,, bool active) = exchange.orders(orderId);
+        assertFalse(active);
     }
 
     function _fundBuyerAndMintSellerPrime() internal {

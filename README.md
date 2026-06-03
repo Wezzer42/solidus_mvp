@@ -25,7 +25,7 @@ Chain ID: `84532`. Older v1/v2 deployments are deprecated — see [docs/WHITEPAP
 - `src/PrimeToken.sol`: non-transferable PRIME. Arbitrary `transfer`, `transferFrom`, and `approve` revert.
 - `src/Reserve.sol`: holds FLOW reserve balances and releases FLOW through bounded PRIME redemption.
 - `src/PrimeMarket.sol`: FLOW-settlement surface for user-to-user PRIME exchange and redemption routing.
-- `src/testnet/TestExchange.sol`: testnet-only FLOW exchange for arbitrary owner-listed test ERC-20 assets. PRIME is explicitly forbidden as an exchange asset.
+- `src/testnet/TestExchange.sol`: testnet-only P2P FLOW orderbook for arbitrary test ERC-20 assets or native testnet ETH. PRIME is explicitly forbidden as a payment asset.
 - `src/testnet/TestToken.sol`: mintable test ERC-20 used for testnet exchange liquidity examples.
 
 ## Core deployment parameters
@@ -61,29 +61,29 @@ Set in `script/DeploySolidus.s.sol`:
 `TestExchange` is separate from `PrimeMarket`.
 
 - `PrimeMarket`: only FLOW-settled PRIME movement.
-- `TestExchange`: FLOW against arbitrary test ERC-20 currencies.
+- `TestExchange`: user-created FLOW sell orders against arbitrary test currencies.
 
-The exchange owner can list any test ERC-20 with fixed rates, except:
+Order payment asset can be:
+
+- native Base Sepolia ETH, represented by `address(0)`;
+- any test ERC-20 token address.
+
+Forbidden payment assets:
 
 - FLOW itself;
-- PRIME;
-- zero address.
+- PRIME.
 
 This keeps PRIME out of generic token exchange routes while still letting public testers trade FLOW against test currencies.
+
+`TestExchange` is non-custodial for FLOW orders: placing an order does not escrow FLOW. The seller must keep enough FLOW balance and allowance for the exchange until the order is filled. Execution is atomic: if payment or FLOW transfer fails, the whole fill reverts.
 
 ### Live test exchange (Base Sepolia)
 
 | Contract | Address | Explorer |
 |----------|---------|----------|
-| TestExchange | `0xe7D2bd8519dA6Ef270a2fF03A3b491796bBd27aE` | [Basescan](https://sepolia.basescan.org/address/0xe7d2bd8519da6ef270a2ff03a3b491796bbd27ae#code) |
-| tUSD | `0xADfD79E6ceb075BC069499Cf89D6dEAA72576783` | [Basescan](https://sepolia.basescan.org/address/0xadfd79e6ceb075bc069499cf89d6deaa72576783#code) |
-| tBTC | `0xCe9ee185Bc4425497c757bbD621f305b7A93172a` | [Basescan](https://sepolia.basescan.org/address/0xce9ee185bc4425497c757bbd621f305b7a93172a#code) |
+| TestExchange | `0xda3EEfb71D9125fb8F854DCE4a1d9B264FdeEA5F` | [Basescan](https://sepolia.basescan.org/address/0xda3eefb71d9125fb8f854dce4a1d9b264fdeea5f#code) |
 
-Initial liquidity:
-
-- `499,500,000 FLOW` in `TestExchange` after FLOW transfer fee;
-- `500,000,000 tUSD`;
-- `500,000,000 tBTC`.
+Deprecated fixed-rate exchange deployment: `0xe7D2bd8519dA6Ef270a2fF03A3b491796bBd27aE`.
 
 ## Run tests
 

@@ -10,118 +10,108 @@ interface IERC20Like {
 contract TestExchange {
     IERC20Like public immutable flow;
     address public immutable prime;
-    address public owner;
-    address public pendingOwner;
 
-    struct Asset {
-        bool listed;
-        uint256 flowToAssetRate;
-        uint256 assetToFlowRate;
+    struct FlowOrder {
+        address seller;
+        address paymentToken; // address(0) means native testnet ETH.
+        uint256 flowAmount;
+        uint256 paymentAmount;
+        bool active;
     }
 
-    mapping(address => Asset) public assets;
+    uint256 public nextOrderId = 1;
+    mapping(uint256 => FlowOrder) public orders;
+    bool private locked;
 
-    event AssetListed(address indexed token, uint256 flowToAssetRate, uint256 assetToFlowRate);
-    event AssetRemoved(address indexed token);
-    event FlowSold(
-        address indexed user, address indexed tokenOut, uint256 flowIn, uint256 actualFlowIn, uint256 tokenOutAmount
+    event FlowOrderPlaced(
+        uint256 indexed orderId,
+        address indexed seller,
+        address indexed paymentToken,
+        uint256 flowAmount,
+        uint256 paymentAmount
     );
-    event FlowBought(
-        address indexed user, address indexed tokenIn, uint256 tokenInAmount, uint256 actualTokenIn, uint256 flowOut
+    event FlowOrderCancelled(uint256 indexed orderId, address indexed seller);
+    event FlowOrderFilled(
+        uint256 indexed orderId,
+        address indexed buyer,
+        address indexed seller,
+        address paymentToken,
+        uint256 flowAmount,
+        uint256 paymentAmount
     );
-    event OwnershipTransferStarted(address indexed currentOwner, address indexed pendingOwner);
-    event OwnershipTransferred(address indexed previousOwner, address indexed newOwner);
 
-    error NotOwner();
-    error NotPendingOwner();
     error InvalidToken();
-    error AssetNotListed();
-    error InvalidRate();
-    error SlippageExceeded();
+    error InvalidOrder();
+    error NotSeller();
+    error OrderInactive();
+    error IncorrectNativePayment();
     error TransferFailed();
+    error ReentrantCall();
 
     constructor(IERC20Like flow_, address prime_) {
         flow = flow_;
         prime = prime_;
-        owner = msg.sender;
     }
 
-    modifier onlyOwner() {
-        if (msg.sender != owner) revert NotOwner();
+    receive() external payable {}
+
+    modifier nonReentrant() {
+        if (locked) revert ReentrantCall();
+        locked = true;
         _;
+        locked = false;
     }
 
-    function listAsset(address token, uint256 flowToAssetRate, uint256 assetToFlowRate) external onlyOwner {
-        if (token == address(0) || token == address(flow) || token == prime) revert InvalidToken();
-        if (flowToAssetRate == 0 && assetToFlowRate == 0) revert InvalidRate();
-
-        assets[token] = Asset({listed: true, flowToAssetRate: flowToAssetRate, assetToFlowRate: assetToFlowRate});
-        emit AssetListed(token, flowToAssetRate, assetToFlowRate);
-    }
-
-    function removeAsset(address token) external onlyOwner {
-        delete assets[token];
-        emit AssetRemoved(token);
-    }
-
-    function sellFlow(address tokenOut, uint256 flowAmount, uint256 minTokenOut)
+    function placeFlowSellOrder(address paymentToken, uint256 flowAmount, uint256 paymentAmount)
         external
-        returns (uint256 tokenOutAmount)
+        returns (uint256 orderId)
     {
-        Asset memory asset = assets[tokenOut];
-        if (!asset.listed || asset.flowToAssetRate == 0) revert AssetNotListed();
+        if (paymentToken == address(flow) || paymentToken == prime) revert InvalidToken();
+        if (flowAmount == 0 || paymentAmount == 0) revert InvalidOrder();
 
-        uint256 flowBefore = flow.balanceOf(address(this));
-        if (!flow.transferFrom(msg.sender, address(this), flowAmount)) revert TransferFailed();
-        uint256 actualFlowIn = flow.balanceOf(address(this)) - flowBefore;
+        orderId = nextOrderId++;
+        orders[orderId] = FlowOrder({
+            seller: msg.sender,
+            paymentToken: paymentToken,
+            flowAmount: flowAmount,
+            paymentAmount: paymentAmount,
+            active: true
+        });
 
-        tokenOutAmount = (actualFlowIn * asset.flowToAssetRate) / 1e18;
-        if (tokenOutAmount < minTokenOut) revert SlippageExceeded();
-        if (!IERC20Like(tokenOut).transfer(msg.sender, tokenOutAmount)) revert TransferFailed();
-
-        emit FlowSold(msg.sender, tokenOut, flowAmount, actualFlowIn, tokenOutAmount);
+        emit FlowOrderPlaced(orderId, msg.sender, paymentToken, flowAmount, paymentAmount);
     }
 
-    function buyFlow(address tokenIn, uint256 tokenAmount, uint256 minFlowOut) external returns (uint256 flowOut) {
-        Asset memory asset = assets[tokenIn];
-        if (!asset.listed || asset.assetToFlowRate == 0) revert AssetNotListed();
+    function cancelFlowSellOrder(uint256 orderId) external {
+        FlowOrder storage order = orders[orderId];
+        if (!order.active) revert OrderInactive();
+        if (order.seller != msg.sender) revert NotSeller();
 
-        IERC20Like token = IERC20Like(tokenIn);
-        uint256 tokenBefore = token.balanceOf(address(this));
-        if (!token.transferFrom(msg.sender, address(this), tokenAmount)) revert TransferFailed();
-        uint256 actualTokenIn = token.balanceOf(address(this)) - tokenBefore;
+        order.active = false;
 
-        uint256 grossFlowOut = (actualTokenIn * asset.assetToFlowRate) / 1e18;
-        uint256 userFlowBefore = flow.balanceOf(msg.sender);
-        if (!flow.transfer(msg.sender, grossFlowOut)) revert TransferFailed();
-        flowOut = flow.balanceOf(msg.sender) - userFlowBefore;
-
-        if (flowOut < minFlowOut) revert SlippageExceeded();
-        emit FlowBought(msg.sender, tokenIn, tokenAmount, actualTokenIn, flowOut);
+        emit FlowOrderCancelled(orderId, msg.sender);
     }
 
-    function quoteSellFlow(address tokenOut, uint256 flowAmount) external view returns (uint256) {
-        Asset memory asset = assets[tokenOut];
-        if (!asset.listed || asset.flowToAssetRate == 0) return 0;
-        return (flowAmount * asset.flowToAssetRate) / 1e18;
-    }
+    function fillFlowSellOrder(uint256 orderId) external payable nonReentrant {
+        FlowOrder storage order = orders[orderId];
+        if (!order.active) revert OrderInactive();
 
-    function quoteBuyFlow(address tokenIn, uint256 tokenAmount) external view returns (uint256) {
-        Asset memory asset = assets[tokenIn];
-        if (!asset.listed || asset.assetToFlowRate == 0) return 0;
-        return (tokenAmount * asset.assetToFlowRate) / 1e18;
-    }
+        address seller = order.seller;
+        address paymentToken = order.paymentToken;
+        uint256 flowAmount = order.flowAmount;
+        uint256 paymentAmount = order.paymentAmount;
 
-    function transferOwnership(address newOwner) external onlyOwner {
-        pendingOwner = newOwner;
-        emit OwnershipTransferStarted(owner, newOwner);
-    }
+        order.active = false;
 
-    function acceptOwnership() external {
-        if (msg.sender != pendingOwner) revert NotPendingOwner();
-        address previousOwner = owner;
-        owner = msg.sender;
-        pendingOwner = address(0);
-        emit OwnershipTransferred(previousOwner, msg.sender);
+        if (!flow.transferFrom(seller, msg.sender, flowAmount)) revert TransferFailed();
+        if (paymentToken == address(0)) {
+            if (msg.value != paymentAmount) revert IncorrectNativePayment();
+            (bool paid,) = seller.call{value: paymentAmount}("");
+            if (!paid) revert TransferFailed();
+        } else {
+            if (msg.value != 0) revert IncorrectNativePayment();
+            if (!IERC20Like(paymentToken).transferFrom(msg.sender, seller, paymentAmount)) revert TransferFailed();
+        }
+
+        emit FlowOrderFilled(orderId, msg.sender, seller, paymentToken, flowAmount, paymentAmount);
     }
 }
