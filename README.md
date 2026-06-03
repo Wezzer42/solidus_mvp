@@ -73,11 +73,11 @@ This keeps PRIME out of generic token exchange routes while still letting public
 
 ### Live test exchange (Base Sepolia)
 
-| Contract | Address |
-|----------|---------|
-| TestExchange | `0xe7D2bd8519dA6Ef270a2fF03A3b491796bBd27aE` |
-| tUSD | `0xADfD79E6ceb075BC069499Cf89D6dEAA72576783` |
-| tBTC | `0xCe9ee185Bc4425497c757bbD621f305b7A93172a` |
+| Contract | Address | Explorer |
+|----------|---------|----------|
+| TestExchange | `0xe7D2bd8519dA6Ef270a2fF03A3b491796bBd27aE` | [Basescan](https://sepolia.basescan.org/address/0xe7d2bd8519da6ef270a2ff03a3b491796bbd27ae#code) |
+| tUSD | `0xADfD79E6ceb075BC069499Cf89D6dEAA72576783` | [Basescan](https://sepolia.basescan.org/address/0xadfd79e6ceb075bc069499cf89d6deaa72576783#code) |
+| tBTC | `0xCe9ee185Bc4425497c757bbD621f305b7A93172a` | [Basescan](https://sepolia.basescan.org/address/0xce9ee185bc4425497c757bbd621f305b7a93172a#code) |
 
 Initial liquidity:
 
