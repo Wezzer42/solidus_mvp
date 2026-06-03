@@ -25,6 +25,8 @@ Chain ID: `84532`. Older v1/v2 deployments are deprecated — see [docs/WHITEPAP
 - `src/PrimeToken.sol`: non-transferable PRIME. Arbitrary `transfer`, `transferFrom`, and `approve` revert.
 - `src/Reserve.sol`: holds FLOW reserve balances and releases FLOW through bounded PRIME redemption.
 - `src/PrimeMarket.sol`: FLOW-settlement surface for user-to-user PRIME exchange and redemption routing.
+- `src/testnet/TestExchange.sol`: testnet-only FLOW exchange for arbitrary owner-listed test ERC-20 assets. PRIME is explicitly forbidden as an exchange asset.
+- `src/testnet/TestToken.sol`: mintable test ERC-20 used for testnet exchange liquidity examples.
 
 ## Core deployment parameters
 
@@ -53,6 +55,21 @@ Set in `script/DeploySolidus.s.sol`:
 - P2P PRIME exchange burns seller PRIME and mints buyer PRIME through `PrimeMarket`;
 - FLOW payments inside P2P PRIME settlement do not emit extra PRIME;
 - there is no protocol sale of PRIME from reserve.
+
+## Testnet exchange
+
+`TestExchange` is separate from `PrimeMarket`.
+
+- `PrimeMarket`: only FLOW-settled PRIME movement.
+- `TestExchange`: FLOW against arbitrary test ERC-20 currencies.
+
+The exchange owner can list any test ERC-20 with fixed rates, except:
+
+- FLOW itself;
+- PRIME;
+- zero address.
+
+This keeps PRIME out of generic token exchange routes while still letting public testers trade FLOW against test currencies.
 
 ## Run tests
 

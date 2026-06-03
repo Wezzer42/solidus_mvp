@@ -124,6 +124,10 @@ contract SmokeSolidus is Script {
         require(flow.balanceOf(deployer) == flowBefore + quote, "redeem did not return flow");
         require(prime.balanceOf(deployer) == primeBefore - redeemAmount, "redeem did not burn prime");
 
+        _checkMarketOrder(reserve, market, deployer, redeemAmount);
+    }
+
+    function _checkMarketOrder(Reserve reserve, PrimeMarket market, address deployer, uint256 redeemAmount) internal {
         uint256 floor = reserve.quoteRedeem(redeemAmount);
         require(floor > 0, "order floor is zero");
 
