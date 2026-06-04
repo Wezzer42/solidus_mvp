@@ -62,6 +62,14 @@ contract SolidusTest is Test {
         assertEq(prime.totalSupply(), 0);
     }
 
+    function testFlowSelfTransferIsForbidden() public {
+        vm.expectRevert(FlowToken.SelfTransferForbidden.selector);
+        flow.transfer(address(this), 10_000 ether);
+
+        assertEq(prime.balanceOf(address(this)), 0);
+        assertEq(flow.balanceOf(address(reserve)), 0);
+    }
+
     function testPrimeCannotMoveWalletToWallet() public {
         flow.transfer(alice, 10_000 ether);
         uint256 minted = prime.balanceOf(address(this));
@@ -600,7 +608,6 @@ contract SolidusTest is Test {
     function _fundBuyerAndMintSellerPrime() internal {
         flow.transfer(alice, 20_000 ether);
         flow.transfer(bob, 1 ether);
-        flow.transfer(address(this), 10_000 ether);
         assertGt(prime.balanceOf(address(this)), 0);
     }
 

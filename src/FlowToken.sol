@@ -34,6 +34,7 @@ contract FlowToken is SimpleERC20 {
     error FeeTooHigh();
     error AccountActive();
     error DirectReserveTransferForbidden();
+    error SelfTransferForbidden();
 
     constructor(uint256 maxSupply_, uint256 transferFeeBps_, uint256 inactivityPeriod_, uint256 inactivityFeeBps_)
         SimpleERC20("Solidus FLOW", "FLOW", 18)
@@ -126,6 +127,7 @@ contract FlowToken is SimpleERC20 {
     }
 
     function _transferWithProtocolFee(address from, address to, uint256 amount) internal {
+        if (from == to) revert SelfTransferForbidden();
         if (to == reserve) revert DirectReserveTransferForbidden();
 
         uint256 fee = (amount * transferFeeBps) / 10_000;
