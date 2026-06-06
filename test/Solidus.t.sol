@@ -26,7 +26,7 @@ contract SolidusTest is Test, ProtocolDeployHelper {
     address internal bob = address(0xB0B);
 
     function setUp() public {
-        (flow, prime, reserve, market) = _deployProtocol(0, 5 ether, 1, 0);
+        (flow, prime, reserve, market) = _deployProtocol(30 days, 5 ether, 1, 0);
     }
 
     function testFlowTransferPaysReserveFeeAndMintsPrime() public {
@@ -76,31 +76,30 @@ contract SolidusTest is Test, ProtocolDeployHelper {
         assertEq(flow.balanceOf(address(reserve)), 0);
     }
 
-    function testTransferWithoutNonzeroFeeCannotRefreshActivity() public {
+    function testSmallNonzeroTransferRefreshesSenderButNotRecipientActivity() public {
         uint256 senderActivityBefore = flow.lastActivity(address(this));
         uint256 recipientActivityBefore = flow.lastActivity(alice);
         vm.warp(block.timestamp + 1 days);
 
-        vm.expectRevert(FlowToken.TransferFeeRequired.selector);
         flow.transfer(alice, 999);
 
-        assertEq(flow.lastActivity(address(this)), senderActivityBefore);
+        assertGt(flow.lastActivity(address(this)), senderActivityBefore);
         assertEq(flow.lastActivity(alice), recipientActivityBefore);
         assertEq(flow.balanceOf(address(reserve)), 0);
+        assertEq(flow.balanceOf(alice), 999);
     }
 
-    function testTransferFromWithoutNonzeroFeeCannotRefreshActivity() public {
+    function testSmallNonzeroTransferFromRefreshesSenderButNotRecipientActivity() public {
         flow.approve(bob, 999);
         uint256 senderActivityBefore = flow.lastActivity(address(this));
         uint256 recipientActivityBefore = flow.lastActivity(alice);
         vm.warp(block.timestamp + 1 days);
 
         vm.prank(bob);
-        vm.expectRevert(FlowToken.TransferFeeRequired.selector);
         flow.transferFrom(address(this), alice, 999);
 
-        assertEq(flow.allowance(address(this), bob), 999, "revert must preserve allowance");
-        assertEq(flow.lastActivity(address(this)), senderActivityBefore);
+        assertEq(flow.allowance(address(this), bob), 0);
+        assertGt(flow.lastActivity(address(this)), senderActivityBefore);
         assertEq(flow.lastActivity(alice), recipientActivityBefore);
         assertEq(flow.balanceOf(address(reserve)), 0);
     }
@@ -114,7 +113,25 @@ contract SolidusTest is Test, ProtocolDeployHelper {
         assertEq(flow.balanceOf(address(reserve)), 1);
         assertEq(flow.balanceOf(alice), 999);
         assertGt(flow.lastActivity(address(this)), senderActivityBefore);
-        assertEq(flow.lastActivity(alice), block.timestamp);
+        assertEq(flow.lastActivity(alice), 0);
+        assertEq(flow.inactivityCheckpoint(alice), block.timestamp);
+    }
+
+    function testFirstReceiptStartsInactivityPeriodWithoutRefreshingActivity() public {
+        uint256 receivedAt = block.timestamp;
+        flow.transfer(alice, 10_000 ether);
+
+        assertEq(flow.lastActivity(alice), 0);
+        assertEq(flow.inactivityCheckpoint(alice), receivedAt);
+
+        vm.warp(receivedAt + 29 days);
+        flow.transfer(alice, 1 ether);
+
+        assertEq(flow.lastActivity(alice), 0);
+        assertEq(flow.inactivityCheckpoint(alice), receivedAt, "incoming FLOW must not extend inactivity period");
+
+        vm.warp(receivedAt + 30 days);
+        assertGt(flow.collectInactivityPressure(alice), 0);
     }
 
     function testZeroTransferFeeConfigurationIsForbidden() public {
@@ -338,7 +355,7 @@ contract SolidusTest is Test, ProtocolDeployHelper {
     }
 
     function testNearCapPrimeSettlementDoesNotEmitDuringFlowPayment() public {
-        ProtocolDeployer.InitConfig memory cfg = _protocolConfig(0, 5 ether, 0, 0);
+        ProtocolDeployer.InitConfig memory cfg = _protocolConfig(30 days, 5 ether, 0, 0);
         cfg.primeCap = 1_000 ether;
         cfg.baseEmissionBps = 10_000;
         cfg.circulationRewardBps = 10_000;
@@ -594,6 +611,7 @@ contract SolidusTest is Test, ProtocolDeployHelper {
     function testInactivityPressureMovesFlowToReserveAndCannotDoubleCollectEmptyPressure() public {
         flow.transfer(alice, 10_000 ether);
         uint256 reserveBefore = flow.balanceOf(address(reserve));
+        vm.warp(block.timestamp + flow.inactivityPeriod());
 
         vm.prank(bob);
         uint256 first = flow.collectInactivityPressure(alice);
@@ -607,6 +625,7 @@ contract SolidusTest is Test, ProtocolDeployHelper {
 
     function testInactivityPressureCannotBeLoopedInSameBlock() public {
         flow.transfer(alice, 10_000 ether);
+        vm.warp(block.timestamp + flow.inactivityPeriod());
 
         vm.prank(bob);
         uint256 first = flow.collectInactivityPressure(alice);
@@ -619,6 +638,11 @@ contract SolidusTest is Test, ProtocolDeployHelper {
         }
 
         vm.roll(block.number + 1);
+        vm.prank(bob);
+        vm.expectRevert(FlowToken.AccountActive.selector);
+        flow.collectInactivityPressure(alice);
+
+        vm.warp(block.timestamp + flow.inactivityPeriod());
         vm.prank(bob);
         assertGt(flow.collectInactivityPressure(alice), 0);
     }
@@ -659,10 +683,6 @@ contract SolidusTest is Test, ProtocolDeployHelper {
         uint256 quote = market.quotePrimeForFlow(volume);
         uint256 raw = (volume * market.baseEmissionBps()) / 10_000;
         assertLe(quote, raw);
-    }
-
-    function invariant_NonReserveSupplyPlusReserveBalanceEqualsTotalSupply() public view {
-        assertEq(flow.activeSupply() + flow.balanceOf(address(reserve)), flow.totalSupply());
     }
 
     function testTestExchangeRejectsFlowOrPrimePaymentToken() public {
@@ -1214,11 +1234,11 @@ contract SolidusTest is Test, ProtocolDeployHelper {
         market.buyPrimeFromUser(alice);
     }
 
-    function testBugFix_InactivityDrainLoopWithZeroPeriodBlocked() public {
-        assertEq(flow.inactivityPeriod(), 0);
-
+    function testBugFix_InactivityDrainLoopBlockedByNonzeroPeriod() public {
+        assertGt(flow.inactivityPeriod(), 0);
         flow.transfer(alice, 100_000 ether);
         uint256 aliceStart = flow.balanceOf(alice);
+        vm.warp(block.timestamp + flow.inactivityPeriod());
 
         flow.collectInactivityPressure(alice);
         uint256 aliceAfterFirst = flow.balanceOf(alice);

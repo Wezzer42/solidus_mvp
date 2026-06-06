@@ -17,7 +17,7 @@ contract UpgradeTest is Test, ProtocolDeployHelper {
     FlowToken internal flow;
 
     function setUp() public {
-        (flow,,,) = _deployProtocol(0, 0, 1, 0);
+        (flow,,,) = _deployProtocol(30 days, 0, 1, 0);
     }
 
     function testOwnerCanUpgradeImplementation() public {

@@ -217,6 +217,11 @@ incoming FLOW                  -> no refresh
 Faucet distributions, service-wallet transfers, Reserve releases, and owner
 reserve seeding do not refresh activity.
 
+The first FLOW receipt by a wallet starts its inactivity period without marking
+the wallet as active. Later incoming transfers do not extend that period. This
+prevents newly funded wallets from being penalized immediately while preserving
+the rule that receiving is not participation.
+
 ## Faucet Service Wallet
 
 The public testnet faucet is a permanently restricted service wallet. It exists
@@ -554,6 +559,9 @@ Excluded from collection:
 
 Any nonzero outgoing standard user transfer refreshes the sender's activity
 state. Receiving FLOW is not participation and never refreshes the recipient.
+
+For inactivity accounting, the first FLOW receipt starts a wallet's initial
+inactivity period. Additional incoming transfers do not reset it.
 
 After a successful inactivity collection, the protocol starts a new inactivity
 period for the charged account. This prevents repeated pressure collection every

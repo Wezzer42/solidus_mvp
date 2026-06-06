@@ -95,7 +95,8 @@ PRIME. Inactivity pressure eventually moves additional stale FLOW from idle
 balances into Reserve — without minting PRIME.
 
 Any nonzero outgoing user transfer resets the sender's inactivity timer.
-Receiving FLOW does not count as participation.
+Receiving FLOW does not count as participation. A wallet's first receipt starts
+its initial inactivity period, but later incoming transfers do not reset it.
 
 The full loop:
 

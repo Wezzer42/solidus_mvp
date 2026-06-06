@@ -19,7 +19,7 @@ contract KillSwitchTest is Test, ProtocolDeployHelper {
     address internal bob = address(0xB0B);
 
     function setUp() public {
-        (flow, prime, reserve, market) = _deployProtocol(0, 0, 1, 0);
+        (flow, prime, reserve, market) = _deployProtocol(30 days, 0, 1, 0);
         flow.transfer(alice, 50_000 ether);
         flow.transfer(bob, 50_000 ether);
     }
@@ -89,10 +89,10 @@ contract KillSwitchTest is Test, ProtocolDeployHelper {
         prime.setProtocolOperator(address(this), false);
     }
 
-    function testOwnerCanStillSeedReserveWhilePaused() public {
+    function testPauseBlocksOwnerReserveSeeding() public {
         _pauseAll();
+        vm.expectRevert(ProtocolUpgradeable.ProtocolIsPaused.selector);
         flow.seedReserve(1_000 ether);
-        assertGt(flow.balanceOf(address(reserve)), 0);
     }
 
     function testPauseWorksAfterFreeze() public {

@@ -18,6 +18,7 @@ contract FlowToken is SimpleERC20, ProtocolUpgradeable {
     mapping(address => uint256) public lastActivity;
     mapping(address => uint256) public lastPressureBlock;
     mapping(address => bool) public serviceWallets;
+    mapping(address => uint256) public inactivityCheckpoint;
 
     event ProtocolConfigured(address indexed reserve, address indexed primeMarket);
     event TransferFeePaid(address indexed from, uint256 fee);
@@ -70,6 +71,7 @@ contract FlowToken is SimpleERC20, ProtocolUpgradeable {
         inactivityFeeBps = inactivityFeeBps_;
         _mint(owner_, maxSupply_);
         lastActivity[owner_] = block.timestamp;
+        inactivityCheckpoint[owner_] = block.timestamp;
     }
 
     modifier onlyConfigured() {
@@ -148,13 +150,14 @@ contract FlowToken is SimpleERC20, ProtocolUpgradeable {
     function collectInactivityPressure(address account) external onlyConfigured whenNotPaused returns (uint256 amount) {
         if (account == reserve) revert ReserveProtected();
         if (serviceWallets[account]) revert ServiceWalletProtected();
-        if (block.timestamp < lastActivity[account] + inactivityPeriod) revert AccountActive();
+        uint256 checkpoint = inactivityCheckpoint[account];
+        if (checkpoint == 0 || block.timestamp < checkpoint + inactivityPeriod) revert AccountActive();
         if (lastPressureBlock[account] == block.number) revert AccountActive();
         amount = (balanceOf[account] * inactivityFeeBps) / 10_000;
         if (amount == 0) return 0;
 
         _transfer(account, reserve, amount);
-        lastActivity[account] = block.timestamp;
+        inactivityCheckpoint[account] = block.timestamp;
         lastPressureBlock[account] = block.number;
         emit InactivityPressureCollected(account, amount);
     }
@@ -167,6 +170,7 @@ contract FlowToken is SimpleERC20, ProtocolUpgradeable {
         if (msg.sender != reserve) revert NotReserve();
         if (serviceWallets[to]) revert ServiceWalletInboundForbidden();
         _transfer(reserve, to, amount);
+        _startInactivityPeriod(to);
     }
 
     function activeSupply() external view returns (uint256) {
@@ -188,9 +192,11 @@ contract FlowToken is SimpleERC20, ProtocolUpgradeable {
             emit TransferFeePaid(from, fee);
         }
         _transfer(from, to, net);
+        _startInactivityPeriod(to);
 
         if (!serviceTransfer) {
             lastActivity[from] = block.timestamp;
+            inactivityCheckpoint[from] = block.timestamp;
             emit ActivityRefreshed(from, block.timestamp);
         }
 
@@ -208,5 +214,11 @@ contract FlowToken is SimpleERC20, ProtocolUpgradeable {
 
     function _validateServiceWallet(address account) internal view {
         if (account == address(0) || account == reserve || account == primeMarket) revert InvalidServiceWallet();
+    }
+
+    function _startInactivityPeriod(address account) internal {
+        if (inactivityCheckpoint[account] == 0 && balanceOf[account] > 0) {
+            inactivityCheckpoint[account] = block.timestamp;
+        }
     }
 }

@@ -187,8 +187,10 @@ infrastructure. A service wallet can move FLOW without paying the normal
 circulation cost.
 
 For normal users, any nonzero outgoing transfer refreshes the sender's
-inactivity timer. Receiving FLOW never refreshes activity. Very small transfers
-may have a zero FLOW fee after integer rounding, but still require gas.
+inactivity timer. Receiving FLOW never refreshes activity; the first receipt
+only starts the wallet's initial inactivity period, and later receipts do not
+reset it. Very small transfers may have a zero FLOW fee after integer rounding,
+but still require gas.
 
 The registration is permanent. The service wallet must hold zero PRIME, and
 configured PRIME operators cannot mint or burn PRIME on it.

@@ -24,7 +24,7 @@ Notes:
 - User FLOW transfers directly to Reserve are forbidden. Reserve receives FLOW from protocol fees, inactivity pressure, and owner-only launch/test seeding through `seedReserve`.
 - `transferFeeBps` cannot be zero. Zero-value transfers are rejected.
 - Any nonzero outgoing standard user transfer refreshes the sender's activity state. Very small transfers may produce a zero FLOW fee after integer rounding, but still require an on-chain transaction and gas.
-- Receiving FLOW never refreshes activity. Faucet distributions, Reserve releases, service-wallet transfers, and owner reserve seeding are not participation.
+- Receiving FLOW never refreshes activity. A wallet's first receipt starts its inactivity period so newly funded wallets cannot be penalized immediately; later incoming transfers do not reset that period. Faucet distributions and Reserve releases follow the same rule. Service-wallet transfers and owner reserve seeding are not participation.
 - `inactivityPeriod` cannot be zero, preventing inactivity pressure from being collected once per block.
 - `seedReserve` does not emit PRIME and is not a user interaction path.
 - `seedReserve` and service-wallet registration are unavailable after `freezeProtocol()`.
