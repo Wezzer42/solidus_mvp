@@ -102,7 +102,7 @@ This keeps PRIME out of generic token exchange routes while still letting public
 
 | Contract | Address | Explorer |
 |----------|---------|----------|
-| TestExchange | `0xda3EEfb71D9125fb8F854DCE4a1d9B264FdeEA5F` | [Basescan](https://sepolia.basescan.org/address/0xda3eefb71d9125fb8f854dce4a1d9b264fdeea5f#code) |
+| TestExchange | `0x1808fEC70C50DE3a395d30C51f402012CF51e4bd` | [Basescan](https://sepolia.basescan.org/address/0x1808fec70c50de3a395d30c51f402012cf51e4bd#code) |
 
 Deprecated fixed-rate exchange deployment: `0xe7D2bd8519dA6Ef270a2fF03A3b491796bBd27aE`.
 
