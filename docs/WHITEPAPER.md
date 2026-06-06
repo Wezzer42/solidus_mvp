@@ -14,46 +14,29 @@ Short overview: docs/LITEPAPER.md
 
 Version: MVP live-test draft (Base Sepolia v3)
 
+The service-wallet and multisig mechanics described in this draft are
+implemented and tested in the current source tree but require the next
+upgradeable testnet rollout. The listed Base Sepolia v3 contracts are legacy
+direct deploys that predate the proxy architecture.
+
+**Pre-audit:** the protocol is **fully upgradeable** — logic and monetary
+parameters can change in place through an authorized upgrade path. Contract
+addresses stay stable across upgrades.
+
+**Post-audit:** the same deployment **transitions to immutable** — upgrades,
+parameters, service-wallet registration, and additional reserve seeding are
+frozen. Emergency pause/unpause and ownership remain under multisig.
+
 ## Abstract
 
-Solidus is an experimental dual-layer monetary protocol built around liquidity circulation and reserve-pressure dynamics.
+Solidus is a dual-layer monetary protocol with separate FLOW circulation and PRIME reserve-power mechanics.
 
 The protocol separates two monetary functions:
 
 - FLOW is the liquid settlement layer.
 - PRIME is the reserve-power layer.
 
-The core thesis is:
-
-```text
-Value is not mined.
-Value emerges through circulation.
-
-FLOW moves.
-PRIME stores reserve influence.
-```
-
-Solidus is not designed as a stablecoin, proof-of-work asset, governance token, or passive yield product. The MVP goal is to test whether simple monetary mechanics can create resilient liquidity cycles under public live conditions.
-
 For a non-technical overview, see [LITEPAPER.md](./LITEPAPER.md).
-
-## Why Solidus?
-
-Bitcoin mines hardware. Proof of Stake mines capital.
-
-Solidus attempts to mine **economic participation**.
-
-The protocol separates:
-
-```text
-FLOW  -> circulation
-PRIME -> accumulation
-Reserve -> pressure buffer
-```
-
-The goal is to test whether economic activity itself can become the source of scarce value — without rewarding hash power or passive stake alone.
-
-This MVP is a launch strategy and a public experiment, not a claim of final monetary optimality.
 
 ## Economic Cycle
 
@@ -83,7 +66,7 @@ redemption
 FLOW
 ```
 
-Fees and inactivity pressure continuously refill the Reserve. PRIME emission slows as public supply fills. Redemption burns PRIME and can reopen emission headroom through the mint-burn cycle.
+Fees and inactivity pressure move FLOW into the Reserve. PRIME emission scales with total supply relative to cap. Redemption burns PRIME and reduces total supply.
 
 ## System Components
 
@@ -110,10 +93,8 @@ FLOW properties:
 - fixed total supply;
 - freely transferable;
 - used for settlement and movement;
-- pays a small protocol transfer fee;
-- refreshes activity state on transfer.
-
-FLOW is not designed primarily as a passive hoarding asset. Its monetary role is circulation.
+- standard user transfers pay a small protocol transfer fee;
+- any nonzero outgoing user transfer refreshes the sender's activity state.
 
 ### FLOW Supply Invariant
 
@@ -140,9 +121,22 @@ The Reserve accumulates FLOW from:
 - inactivity pressure;
 - owner-only launch/test seeding through `seedReserve`.
 
-User transfers directly into the Reserve are forbidden. This prevents users from donating FLOW to the Reserve in order to manipulate PRIME redemption conditions.
+User transfers directly into the Reserve are forbidden.
 
 The Reserve can release FLOW only through PRIME redemption.
+
+### Reserve Account Rules
+
+Reserve is a protocol state, not a normal economic wallet:
+
+- inactivity pressure never applies to Reserve;
+- users cannot transfer FLOW directly into Reserve;
+- Reserve receives FLOW only from transfer fees, inactivity pressure, and owner-only launch seeding;
+- Reserve releases FLOW only through PRIME redemption;
+- Reserve release pays no FLOW fee and emits no PRIME;
+- Reserve cannot receive, mint, or burn PRIME on its own account;
+- Reserve owner has no arbitrary FLOW withdrawal function;
+- every release is bounded by the remaining per-block release budget.
 
 ## PRIME
 
@@ -163,7 +157,7 @@ The core law is:
 PRIME can only move through FLOW.
 ```
 
-This means a user cannot send PRIME directly to another wallet. To transfer PRIME exposure, a seller places a PRIME sell order in `PrimeMarket`, a buyer pays FLOW, seller PRIME is burned, and the buyer receives newly minted PRIME in the same amount.
+A user cannot send PRIME directly to another wallet. To transfer PRIME exposure, a seller places a PRIME sell order in `PrimeMarket`, a buyer pays FLOW, seller PRIME is burned, and the buyer receives newly minted PRIME in the same amount.
 
 ## Genesis Allocation
 
@@ -177,24 +171,22 @@ founder allocation = 20% of cap
 
 Founder PRIME is inside total PRIME supply and therefore affects total scarcity and market supply.
 
-However, founder PRIME is excluded from public emission saturation:
+Founder PRIME is included in emission saturation:
 
 ```text
-public_emission_supply = max(0, PRIME_total_supply - founder_allocation)
-public_emission_cap = PRIME_cap - founder_allocation
+emission_supply = PRIME_total_supply
+emission_cap = PRIME_cap
 ```
 
-Therefore public participants start at:
+Therefore circulation rewards start at:
 
 ```text
-public emission saturation = 0%
+emission saturation = 20%
 ```
-
-This is intentional. The founder allocation should not suppress early public PRIME rewards.
 
 ## FLOW Transfer Fee
 
-Every FLOW transfer pays a protocol fee.
+Every standard user FLOW transfer pays a protocol fee.
 
 MVP deployment:
 
@@ -209,25 +201,62 @@ sender FLOW -> recipient FLOW
 fee FLOW -> Reserve
 ```
 
-Transfer fees serve four purposes:
+On each transfer, the fee is deducted from the sender and credited to the Reserve before the net amount is delivered to the recipient.
 
-- feed the Reserve;
-- create anti-loop cost;
-- connect movement to reserve pressure;
-- make meaningless circulation non-free.
+Zero-value transfers are rejected. Very small nonzero transfers remain valid
+even when the calculated FLOW fee rounds to zero; they still require an
+on-chain transaction and gas.
+
+Activity is sender-only participation:
+
+```text
+nonzero outgoing user transfer -> sender activity refreshed
+incoming FLOW                  -> no refresh
+```
+
+Faucet distributions, service-wallet transfers, Reserve releases, and owner
+reserve seeding do not refresh activity.
+
+## Faucet Service Wallet
+
+The public testnet faucet is a permanently restricted service wallet. It exists
+only to distribute a predefined amount of test FLOW without changing the
+economic measurements of normal circulation.
+
+The owner multisig funds and locks the faucet atomically:
+
+```text
+fundServiceWallet(faucet, amount)
+```
+
+After registration:
+
+- the faucet can only send FLOW out;
+- all incoming FLOW transfers to the faucet revert;
+- outgoing faucet distributions pay no FLOW transfer fee;
+- outgoing faucet distributions emit no PRIME;
+- inactivity pressure cannot be collected from the faucet;
+- PRIME cannot be minted to or burned from the faucet, including by protocol operators;
+- the faucet cannot buy, sell, or redeem PRIME;
+- service-wallet status cannot be removed, including by the owner multisig.
+
+The faucet must hold zero PRIME before registration. Its FLOW balance is fixed
+at registration and can only decrease through outgoing distributions.
 
 ## PRIME Emission
 
-PRIME is emitted from FLOW circulation.
+PRIME is emitted from standard FLOW circulation.
 
-On every FLOW transfer, the sender receives a PRIME emission quote based on eligible FLOW volume and public saturation.
+On every non-service FLOW transfer, the sender receives a PRIME emission quote
+based on eligible FLOW volume and total PRIME saturation. Faucet distributions
+do not emit PRIME.
 
 Deployment parameters:
 
 ```text
 circulationRewardBps = 2000   // 20% of FLOW volume is eligible
 baseEmissionBps      = 50     // 0.50% of eligible volume
-saturationPower      = 4
+saturationPower      = 1
 ```
 
 Raw emission:
@@ -237,7 +266,7 @@ eligible_volume = FLOW_volume * 20%
 raw_PRIME = eligible_volume * 0.50%
 ```
 
-At zero public saturation:
+Before any PRIME exists:
 
 ```text
 1 FLOW transferred -> 0.001 PRIME
@@ -245,23 +274,23 @@ At zero public saturation:
 
 ### Public Saturation Curve
 
-Public saturation excludes founder allocation:
+Emission saturation includes all outstanding PRIME:
 
 ```text
-public_fill =
-public_emission_supply / public_emission_cap
+fill =
+PRIME_total_supply / PRIME_cap
 ```
 
 Remaining public capacity:
 
 ```text
-remaining = 1 - public_fill
+remaining = 1 - fill
 ```
 
 Emission multiplier:
 
 ```text
-saturation_multiplier = remaining ^ 4
+saturation_multiplier = remaining
 ```
 
 Final emission:
@@ -271,21 +300,11 @@ PRIME_minted =
 raw_PRIME * saturation_multiplier
 ```
 
-This creates aggressive early emission and hard late scarcity.
+At launch, founder allocation fills 20% of cap:
 
-### Emission Interpretation
-
-The early phase is intentionally a Prime Rush.
-
-Meaningless farming is not fully prevented at launch. Instead, it is made temporary:
-
-- early PRIME is easy to earn;
-- public saturation rises;
-- emission efficiency decays;
-- cost per new PRIME increases;
-- loops become less attractive over time.
-
-This is a launch strategy, not a final anti-bot engine.
+```text
+launch emission multiplier = 1 - 20% = 80%
+```
 
 ## Reserve Redemption
 
@@ -316,17 +335,11 @@ The stronger signal wins:
 signal = max(active_ratio_stress, prime_scarcity)
 ```
 
-Per-PRIME payout signal:
+Redemption signal:
 
 ```text
-payout_per_PRIME_signal =
-maxClaimPerPrime * signal
-```
-
-Deployment:
-
-```text
-maxClaimPerPrime = 5 FLOW
+redemption_signal =
+max(active_ratio_stress, prime_scarcity)
 ```
 
 ## Active-Ratio Stress
@@ -358,7 +371,7 @@ else:
         (90% - active_ratio) / (90% - 40%)
 ```
 
-This means redemption is not controlled by a hard 58% threshold. The old threshold model has been replaced by a continuous signal.
+Redemption payout scales linearly between `minRedeemActiveRatio` and `maxRedeemActiveRatio`.
 
 ## PRIME Scarcity
 
@@ -376,15 +389,11 @@ PRIME_total_supply = 20% of cap
 prime_scarcity = 80%
 ```
 
-Therefore the scarcity signal at genesis is:
-
-```text
-5 FLOW * 80% = 4 FLOW / PRIME
-```
+Therefore the scarcity signal at genesis is `80%`.
 
 ## Pro-Rata Reserve Backing
 
-The Reserve cannot pay more than the pro-rata backing of a PRIME amount:
+PRIME redemption starts from the pro-rata backing of a PRIME amount:
 
 ```text
 pro_rata_claim =
@@ -395,7 +404,7 @@ Budget-free redemption floor:
 
 ```text
 redeem_floor =
-min(pro_rata_claim, PRIME_amount * payout_per_PRIME_signal)
+pro_rata_claim * redemption_signal
 ```
 
 This floor is used by `PrimeMarket` to prevent PRIME sell orders below current redemption value.
@@ -418,7 +427,7 @@ quoteRedeem =
 min(redeem_floor, remaining_block_budget)
 ```
 
-The budget exists to prevent a single transaction from draining the Reserve.
+If the requested PRIME amount exceeds the remaining block budget, the protocol burns only the proportional PRIME amount required for the actual FLOW release. Excess PRIME remains with the holder.
 
 ## Launch Reserve Seeding
 
@@ -437,8 +446,7 @@ The seed:
 
 - does not emit PRIME;
 - is not a user interaction path;
-- creates deep initial reserve backing;
-- makes the initial PRIME floor meaningful.
+- moves FLOW from the owner balance into the Reserve.
 
 At launch, active-ratio stress and scarcity are both approximately 80%:
 
@@ -446,13 +454,13 @@ At launch, active-ratio stress and scarcity are both approximately 80%:
 active_ratio = 50%
 active_ratio_stress = (90 - 50) / (90 - 40) = 80%
 prime_scarcity = 80%
-payout signal = 5 FLOW * 80% = 4 FLOW / PRIME
+redemption_signal = 80%
 ```
 
-Therefore the intended launch floor is approximately:
+Therefore launch redemption power is approximately:
 
 ```text
-1 PRIME -> up to 4 FLOW
+pro-rata reserve share * 80%
 ```
 
 subject to pro-rata reserve backing and per-block budget.
@@ -476,9 +484,9 @@ This preserves the rule:
 PRIME only moves through FLOW.
 ```
 
-FLOW payments inside `buyPrimeFromUser` do not emit extra PRIME. This prevents P2P PRIME settlement itself from becoming a PRIME farming route.
+FLOW payments inside `buyPrimeFromUser` do not emit extra PRIME.
 
-PrimeMarket is intentionally limited to:
+PrimeMarket is limited to:
 
 ```text
 PRIME <-> FLOW
@@ -504,7 +512,7 @@ A seller cannot place a PRIME order below redemption floor:
 flowPrice >= reserve.quoteRedeemFloor(primeAmount)
 ```
 
-The floor is re-validated when a buyer executes the order. This prevents stale-order arbitrage if redemption value changes between placement and settlement.
+The floor is re-validated when a buyer executes the order.
 
 ## Inactivity Pressure
 
@@ -523,144 +531,55 @@ If an account is inactive for the period, anyone can call:
 collectInactivityPressure(account)
 ```
 
-The protocol moves a portion of that account's FLOW into the Reserve.
+The collected FLOW goes **only to Reserve**. The caller receives no share, fee,
+or reward. The function is a permissionless public trigger; proceeds are not
+distributed to participants who invoke it.
 
-Purpose:
+Mechanics per call:
 
-- discourage passive FLOW stagnation;
-- make inactive liquidity feed reserve pressure;
-- preserve the liquidity-first role of FLOW.
+```text
+inactive_account FLOW  ->  Reserve
+caller                 ->  receives 0 FLOW
+```
 
-Regular FLOW transfers refresh activity state.
+At most one successful collection per inactive account per block
+(`lastPressureBlock` guard).
+
+Excluded from collection:
+
+- Reserve itself (`ReserveProtected`);
+- registered service wallets such as the testnet faucet (`ServiceWalletProtected`);
+- accounts still inside the inactivity period;
+- accounts with zero computed pressure amount.
+
+Any nonzero outgoing standard user transfer refreshes the sender's activity
+state. Receiving FLOW is not participation and never refreshes the recipient.
+
+After a successful inactivity collection, the protocol starts a new inactivity
+period for the charged account. This prevents repeated pressure collection every
+block; it is accounting state, not user participation.
 
 ## Monetary Cycle
-
-The intended cycle is:
 
 ```text
 FLOW circulates
 -> transfer fees enter Reserve
 -> inactive FLOW enters Reserve
 -> FLOW circulation emits PRIME
--> PRIME becomes harder to earn as public saturation rises
+-> PRIME emission scales with total supply / cap
 -> PRIME redeems Reserve FLOW
 -> redemption burns PRIME
--> burn reopens public emission headroom
+-> burned PRIME reduces total supply
 -> FLOW returns to active circulation
 ```
 
-This is a mint-burn cycle, not one-way inflation.
+## Per-Block Release Budget And Redemption Ordering
 
-## Economic Phases
+Reserve release within a block is capped by `maxReleaseBps`. Multiple redeemers in the same block share one budget counter.
 
-### Phase 1: Prime Rush
+The first redemption in a block consumes budget until it is exhausted. Later redemptions in the same block receive zero FLOW if the budget is already spent.
 
-Early public saturation is low.
-
-Effects:
-
-- PRIME is easy to earn;
-- FLOW movement is rewarded strongly;
-- loop-like activity may be profitable;
-- public distribution accelerates.
-
-This phase is intentional.
-
-### Phase 2: Saturation
-
-Public PRIME supply grows.
-
-Effects:
-
-- emission multiplier decays;
-- cost per new PRIME rises;
-- meaningless loops lose profitability;
-- real settlement volume becomes more important.
-
-### Phase 3: Consolidation
-
-PRIME is harder to earn.
-
-Effects:
-
-- existing PRIME holders gain reserve influence;
-- FLOW remains settlement currency;
-- Reserve release becomes competitive and power-weighted.
-
-### Phase 4: Burn And Re-Emission
-
-When PRIME is redeemed:
-
-- PRIME is burned;
-- public saturation decreases;
-- emission headroom reopens;
-- future FLOW circulation can mint more PRIME.
-
-This is the self-healing mechanism that prevents cap exhaustion from becoming a permanent dead state.
-
-## MEV And Large Holder Privilege
-
-Reserve release is competitive.
-
-The first redeemer in a block can consume the available block budget. This creates a first-mover advantage.
-
-In Solidus this is treated as a property of PRIME's role:
-
-```text
-PRIME = reserve-power
-more PRIME = more reserve influence
-```
-
-Large holders have structurally greater access to release opportunities.
-
-This does not break the protocol invariants:
-
-- it does not mint FLOW;
-- it does not steal user FLOW directly;
-- it does not bypass PRIME burn;
-- it does not exceed the per-block budget.
-
-But it does affect fairness:
-
-- small users may receive worse execution timing;
-- sophisticated actors can compete for budget access;
-- block builders and bots may have advantage.
-
-Solidus does not claim equal access to Reserve release.
-
-## Known Design Trade-Offs
-
-### Founder PRIME Supply
-
-Founder PRIME is 20% of cap.
-
-Trade-off:
-
-- does not suppress public emission;
-- does increase total market supply;
-- can create sell pressure in P2P markets.
-
-This is not a code bug. It is an allocation and market-structure choice.
-
-### Prime Rush Profitability
-
-At launch:
-
-```text
-1 FLOW transfer fee cost ~= 0.001 FLOW
-1 FLOW transfer emission ~= 0.001 PRIME
-launch signal ~= 4 FLOW / PRIME
-```
-
-This means early circulation can have positive reserve-backed expected value.
-
-This is intentional bootstrap behavior. It should be described publicly as such.
-
-### Reserve Drain Speed
-
-`maxReleaseBps = 250` means up to 2.50% of Reserve can be released per block.
-
-This is aggressive. It is acceptable for live testing if the goal is to observe mechanics quickly. For more conservative deployments, `25-50 bps` would make reserve release slower.
+Pro-rata claim size scales with the redeemer's PRIME balance relative to total PRIME supply. Larger PRIME balances correspond to larger pro-rata shares of the Reserve.
 
 ## Security Properties
 
@@ -668,6 +587,9 @@ Current protections include:
 
 - PRIME direct transfer disabled;
 - PRIME approval disabled;
+- permanently restricted faucet service wallet;
+- incoming FLOW to the faucet disabled;
+- faucet fee, inactivity, PRIME mint, PRIME burn, market, and redemption paths disabled;
 - FLOW direct transfer to Reserve disabled;
 - PrimeMarket floor check;
 - PrimeMarket settlement re-validation;
@@ -677,6 +599,94 @@ Current protections include:
 - redemption slippage protection;
 - same-block inactivity drain loop guard;
 - two-step ownership transfer.
+
+## Upgrade Lifecycle
+
+Solidus has two explicit deployment phases.
+
+### Phase A — Pre-audit (fully upgradeable)
+
+Before an external security audit, the protocol is **not immutable**.
+
+Core contracts (`FlowToken`, `PrimeToken`, `Reserve`, `PrimeMarket`) are
+deployed behind upgradeable proxies. The owner multisig can authorize
+implementation upgrades.
+
+Through upgrades, the protocol may change:
+
+- contract logic (fees, emission, redemption, guards, service-wallet rules);
+- monetary parameters (ratio thresholds, release caps, emission constants);
+- internal wiring between protocol contracts.
+
+User-facing **proxy addresses do not change** when logic is upgraded. Frontend
+and integrations bind to stable proxy addresses.
+
+```text
+pre-audit state:
+  proxy addresses (stable for users)
+  -> implementation vN (replaceable by owner multisig)
+  -> parameters mutable through upgraded logic
+```
+
+### Phase B — Post-audit (immutable)
+
+After a completed external audit of a chosen implementation set, the protocol
+**transitions to immutable**:
+
+```text
+post-audit state:
+  audited implementation pinned
+  upgrade path disabled (renounced or permanently blocked)
+  monetary parameters frozen
+  multisig retains admin for non-upgrade operations only
+```
+
+Immutability means:
+
+- no further implementation upgrades on the audited deployment;
+- no parameter changes that would alter monetary rules;
+- no new service wallets and no additional owner reserve seeding;
+- FLOW supply invariant and PRIME cap remain fixed on that deployment.
+
+A future breaking change would require a **new audited deployment**, not an
+upgrade of the frozen one.
+
+### Emergency pause (kill switch)
+
+The owner multisig can halt protocol operations without redeploying or changing
+proxy addresses.
+
+`pauseProtocol()` / `unpauseProtocol()` exist on each core contract
+(`FlowToken`, `PrimeToken`, `Reserve`, `PrimeMarket`). A full stop requires
+pausing **all four** proxies. The owner Safe should execute pause, freeze, and
+upgrade operations as atomic four-contract batches to avoid partial protocol
+states.
+
+While paused:
+
+- FLOW transfers, fees, inactivity pressure, and reserve releases are blocked;
+- PRIME mint/burn through protocol operators is blocked;
+- new PrimeMarket orders, P2P settlement, and redemption entrypoints are blocked;
+- existing PrimeMarket orders can still be cancelled;
+- owner reserve seeding and service-wallet funding are blocked;
+- view functions and owner admin (including pause/unpause itself) remain available.
+
+Pause is independent of `freezeProtocol()`: it works both pre-audit and
+post-audit as a reversible circuit breaker.
+
+### Governance expectations
+
+| Phase | Upgradeable | Parameters | Addresses | Emergency pause |
+|-------|-------------|------------|-----------|-----------------|
+| Pre-audit | yes | mutable | stable proxies | yes |
+| Post-audit | no | frozen | same proxies, frozen logic | yes |
+
+### Testnet note
+
+Listed Base Sepolia v3 addresses predate the upgradeable proxy architecture and
+are legacy direct deployments. The next testnet rollout targets Phase A
+(fully upgradeable proxies). Phase B begins only after audit and an explicit
+immutability transition on the chosen deployment.
 
 ## Non-Goals
 
@@ -689,8 +699,6 @@ Solidus MVP does not attempt to solve:
 - stablecoin parity;
 - universal fairness across all participants;
 - prevention of all speculative behavior.
-
-The protocol provides mechanics. Social coordination, reputation, public trust, market behavior, and founder conduct remain outside the core protocol.
 
 ## Live Deployment (Base Sepolia)
 
@@ -730,31 +738,9 @@ inactivity period        = 30 days
 inactivity pressure      = 1.00%
 baseEmissionBps          = 50
 circulationRewardBps     = 2000
-saturationPower          = 4
-maxClaimPerPrime         = 5 FLOW
+saturationPower          = 1
+maxClaimPerPrime         = deprecated compatibility field
 maxReleaseBps            = 250
 maxRedeemActiveRatioBps  = 9000
 minRedeemActiveRatioBps  = 4000
 ```
-
-## Conclusion
-
-Solidus tests a simple thesis:
-
-```text
-Liquidity should move.
-Stored value should emerge from movement.
-Reserve power should be earned through circulation.
-```
-
-The MVP intentionally favors interpretability over anti-fraud complexity.
-
-The system is healthy if:
-
-- FLOW continues to circulate;
-- Reserve does not become permanently frozen;
-- PRIME emission saturates and reopens through burn cycles;
-- loop farming becomes less attractive as public saturation rises;
-- Reserve release restores active liquidity without violating FLOW supply invariance.
-
-The live test should be evaluated as an economic experiment, not as a finished monetary system.

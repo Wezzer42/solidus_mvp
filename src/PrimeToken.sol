@@ -2,33 +2,37 @@
 pragma solidity ^0.8.24;
 
 import {SimpleERC20} from "./token/SimpleERC20.sol";
+import {ProtocolUpgradeable} from "./upgrade/ProtocolUpgradeable.sol";
 
-contract PrimeToken is SimpleERC20 {
-    uint256 public immutable cap;
-    address public owner;
-    address public pendingOwner;
+contract PrimeToken is SimpleERC20, ProtocolUpgradeable {
+    uint256 public cap;
     mapping(address => bool) public protocolOperators;
+    mapping(address => bool) public serviceWallets;
 
     event ProtocolOperatorSet(address indexed operator, bool allowed);
+    event ServiceWalletSet(address indexed account);
     event PrimeMinted(address indexed to, uint256 amount);
     event PrimeBurned(address indexed from, uint256 amount);
-    event OwnershipTransferStarted(address indexed currentOwner, address indexed pendingOwner);
-    event OwnershipTransferred(address indexed previousOwner, address indexed newOwner);
 
-    error NotOwner();
-    error NotPendingOwner();
     error NotProtocolOperator();
     error PrimeIsNonTransferable();
     error CapExceeded();
+    error ServiceWalletForbidden();
+    error ServiceWalletPermanent();
+    error InvalidCap();
 
-    constructor(uint256 cap_) SimpleERC20("Solidus PRIME", "PRIME", 18) {
-        owner = msg.sender;
-        cap = cap_;
+    /// @custom:oz-upgrades-unsafe-allow constructor
+    constructor() {
+        _disableInitializers();
     }
 
-    modifier onlyOwner() {
-        if (msg.sender != owner) revert NotOwner();
-        _;
+    function initialize(uint256 cap_, address owner_) external initializer {
+        if (cap_ == 0) revert InvalidCap();
+        __ProtocolUpgradeable_init(owner_);
+        name = "Solidus PRIME";
+        symbol = "PRIME";
+        decimals = 18;
+        cap = cap_;
     }
 
     modifier onlyProtocolOperator() {
@@ -36,31 +40,29 @@ contract PrimeToken is SimpleERC20 {
         _;
     }
 
-    function setProtocolOperator(address operator, bool allowed) external onlyOwner {
+    function setProtocolOperator(address operator, bool allowed) external onlyOwner whenMutable {
         protocolOperators[operator] = allowed;
         emit ProtocolOperatorSet(operator, allowed);
     }
 
-    function transferOwnership(address newOwner) external onlyOwner {
-        pendingOwner = newOwner;
-        emit OwnershipTransferStarted(owner, newOwner);
+    function setServiceWallet(address account, bool allowed) external onlyOwner whenMutable {
+        if (!allowed) revert ServiceWalletPermanent();
+        if (account == address(0) || serviceWallets[account] || balanceOf[account] != 0) {
+            revert ServiceWalletForbidden();
+        }
+        serviceWallets[account] = true;
+        emit ServiceWalletSet(account);
     }
 
-    function acceptOwnership() external {
-        if (msg.sender != pendingOwner) revert NotPendingOwner();
-        address previousOwner = owner;
-        owner = msg.sender;
-        pendingOwner = address(0);
-        emit OwnershipTransferred(previousOwner, msg.sender);
-    }
-
-    function protocolMint(address to, uint256 amount) external onlyProtocolOperator {
+    function protocolMint(address to, uint256 amount) external onlyProtocolOperator whenNotPaused {
+        if (serviceWallets[to]) revert ServiceWalletForbidden();
         if (totalSupply + amount > cap) revert CapExceeded();
         _mint(to, amount);
         emit PrimeMinted(to, amount);
     }
 
-    function protocolBurn(address from, uint256 amount) external onlyProtocolOperator {
+    function protocolBurn(address from, uint256 amount) external onlyProtocolOperator whenNotPaused {
+        if (serviceWallets[from]) revert ServiceWalletForbidden();
         _burn(from, amount);
         emit PrimeBurned(from, amount);
     }

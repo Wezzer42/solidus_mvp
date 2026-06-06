@@ -8,9 +8,6 @@ cache/
 broadcast/
 lib/forge-std-upstream/
 
-# Legacy research (separate from MVP)
-research/
-
 # Frontend is a separate repository — do not add here
 frontend/
 

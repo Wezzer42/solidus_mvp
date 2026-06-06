@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 pragma solidity ^0.8.24;
 
+import {ERC1967Proxy} from "@openzeppelin/contracts/proxy/ERC1967/ERC1967Proxy.sol";
 import {FlowToken} from "../src/FlowToken.sol";
 import {PrimeToken} from "../src/PrimeToken.sol";
 import {Reserve} from "../src/Reserve.sol";
@@ -17,52 +18,96 @@ contract DeploySolidus is Script {
         PrimeMarket market;
     }
 
-    function run() external returns (Deployment memory deployment) {
-        address deployer = msg.sender;
-
-        vm.startBroadcast();
+    function run() external returns (Deployment memory d) {
+        uint256 deployerKey = vm.envUint("PRIVATE_KEY");
+        address deployer = vm.addr(deployerKey);
+        address faucet = vm.envOr("FAUCET_ADDRESS", address(0));
+        uint256 faucetFlowAmount = vm.envOr("FAUCET_FLOW_AMOUNT", uint256(0));
 
         uint256 flowSupply = 10_000_000_000 ether;
         uint256 primeCap = 1_200_000_000 ether;
         uint256 ownerPrimeAllocation = primeCap / 5;
+        require(faucet == address(0) || faucetFlowAmount <= flowSupply / 2, "faucet amount exceeds active FLOW");
 
-        deployment.flow = new FlowToken({
-            maxSupply_: flowSupply, transferFeeBps_: 10, inactivityPeriod_: 30 days, inactivityFeeBps_: 100
-        });
+        vm.startBroadcast(deployerKey);
 
-        deployment.prime = new PrimeToken(primeCap);
+        d.flow = FlowToken(
+            address(
+                new ERC1967Proxy(
+                    address(new FlowToken()), abi.encodeCall(FlowToken.initialize, (flowSupply, 10, 30 days, 100, deployer))
+                )
+            )
+        );
+        d.prime = PrimeToken(
+            address(new ERC1967Proxy(address(new PrimeToken()), abi.encodeCall(PrimeToken.initialize, (primeCap, deployer))))
+        );
+        d.reserve = Reserve(
+            address(
+                new ERC1967Proxy(
+                    address(new Reserve()),
+                    abi.encodeCall(
+                        Reserve.initialize,
+                        (IFlowToken(address(d.flow)), IPrimeToken(address(d.prime)), 9_000, 4_000, 250, 0, deployer)
+                    )
+                )
+            )
+        );
+        d.market = PrimeMarket(
+            address(
+                new ERC1967Proxy(
+                    address(new PrimeMarket()),
+                    abi.encodeCall(
+                        PrimeMarket.initialize,
+                        (
+                            IFlowToken(address(d.flow)),
+                            IPrimeToken(address(d.prime)),
+                            d.reserve,
+                            50,
+                            2_000,
+                            1,
+                            0,
+                            deployer
+                        )
+                    )
+                )
+            )
+        );
 
-        deployment.reserve = new Reserve({
-            flow_: IFlowToken(address(deployment.flow)),
-            prime_: IPrimeToken(address(deployment.prime)),
-            maxRedeemActiveRatioBps_: 9_000,
-            minRedeemActiveRatioBps_: 4_000,
-            maxReleaseBps_: 250,
-            maxClaimPerPrime_: 5 ether
-        });
+        d.reserve.setPrimeMarket(address(d.market));
+        d.flow.configureProtocol(address(d.reserve), address(d.market));
+        d.prime.setProtocolOperator(address(d.market), true);
+        d.prime.setProtocolOperator(address(d.reserve), true);
+        d.prime.setServiceWallet(address(d.reserve), true);
 
-        deployment.market = new PrimeMarket({
-            flow_: IFlowToken(address(deployment.flow)),
-            prime_: IPrimeToken(address(deployment.prime)),
-            reserve_: deployment.reserve,
-            baseEmissionBps_: 50,
-            circulationRewardBps_: 2_000,
-            saturationPower_: 4,
-            emissionExcludedSupply_: ownerPrimeAllocation
-        });
+        d.prime.setProtocolOperator(deployer, true);
+        d.prime.protocolMint(deployer, ownerPrimeAllocation);
+        d.prime.setProtocolOperator(deployer, false);
+        d.flow.seedReserve(flowSupply / 2);
 
-        deployment.reserve.setPrimeMarket(address(deployment.market));
-        deployment.flow.configureProtocol(address(deployment.reserve), address(deployment.market));
-        deployment.prime.setProtocolOperator(address(deployment.market), true);
-        deployment.prime.setProtocolOperator(address(deployment.reserve), true);
-        deployment.prime.setProtocolOperator(deployer, true);
-        deployment.prime.protocolMint(deployer, ownerPrimeAllocation);
-        deployment.prime.setProtocolOperator(deployer, false);
+        if (faucet != address(0)) {
+            require(
+                faucet != deployer && faucet != address(d.flow) && faucet != address(d.prime)
+                    && faucet != address(d.reserve) && faucet != address(d.market),
+                "invalid faucet address"
+            );
+            d.prime.setServiceWallet(faucet, true);
+            if (faucetFlowAmount > 0) {
+                d.flow.fundServiceWallet(faucet, faucetFlowAmount);
+            } else {
+                d.flow.setServiceWallet(faucet, true);
+            }
+        }
 
-        // Seed 50% of FLOW supply into reserve to ensure correct price direction:
-        // floor starts high and decreases as PRIME is minted (early holders benefit most).
-        // Uses seedReserve() which bypasses the transfer fee — no PRIME is emitted.
-        deployment.flow.seedReserve(flowSupply / 2);
+        require(d.flow.reserve() == address(d.reserve) && d.flow.primeMarket() == address(d.market), "FLOW wiring failed");
+        require(d.reserve.primeMarket() == address(d.market), "Reserve wiring failed");
+        require(d.prime.protocolOperators(address(d.market)), "PrimeMarket operator missing");
+        require(d.prime.protocolOperators(address(d.reserve)), "Reserve operator missing");
+        require(!d.prime.protocolOperators(deployer), "deployer PRIME operator remains");
+        require(d.flow.balanceOf(address(d.reserve)) == flowSupply / 2, "reserve seed mismatch");
+        require(d.prime.balanceOf(deployer) == ownerPrimeAllocation, "founder PRIME mismatch");
+        if (faucet != address(0)) {
+            require(d.flow.serviceWallets(faucet) && d.prime.serviceWallets(faucet), "faucet registration failed");
+        }
 
         vm.stopBroadcast();
     }

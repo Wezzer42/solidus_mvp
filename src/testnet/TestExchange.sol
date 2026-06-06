@@ -53,8 +53,6 @@ contract TestExchange {
         prime = prime_;
     }
 
-    receive() external payable {}
-
     modifier nonReentrant() {
         if (locked) revert ReentrantCall();
         locked = true;

@@ -2,23 +2,113 @@
 
 **Mine the economy, not the hardware.**
 
-Public testnet: Base Sepolia. Full mechanics: [WHITEPAPER.md](./WHITEPAPER.md).
+Most monetary systems use the same asset for both circulation and accumulation.
+
+Solidus explores whether those roles can be separated **without breaking the
+economy**.
+
+FLOW is designed for circulation.
+PRIME is designed for accumulation and reserve influence.
+
+Public testnet: Base Sepolia. Contract mechanics: [WHITEPAPER.md](./WHITEPAPER.md).
+
+Service-wallet and multisig mechanics are implemented in source and pending the
+next upgradeable testnet rollout. Current v3 addresses are legacy direct
+deploys that predate the proxy architecture.
 
 ---
 
-## Why Solidus?
-
-Bitcoin rewards hardware. Proof of Stake rewards capital.
-
-Solidus tests whether **economic participation** — moving value between people — can itself become the source of scarce upside.
+## The hypothesis
 
 ```text
-FLOW  →  circulation  (use it)
-PRIME →  accumulation (earn it from activity)
-Reserve → pressure buffer (fees + inactivity flow here)
+Can circulation and accumulation be separated
+without breaking the economy?
 ```
 
-This is a **live experiment**, not a finished monetary system.
+Solidus is a live test of that question — not a claim that the answer is yes.
+
+---
+
+## What problem?
+
+Solidus targets two problems in how on-chain money is usually built.
+
+### 1. Money functions are collapsed into one token
+
+A single asset is asked to be everything at once: unit of account, means of
+payment, store of value, and sometimes governance or yield rights.
+
+That mixes **circulation** with **reserve influence**. People can hoard the same
+token they are supposed to spend, and protocol rules cannot treat movement and
+accumulation differently.
+
+### 2. Upside is mined outside liquidity use
+
+In most systems, scarcity and reward come from something other than spending:
+
+- **Proof of Work** — hardware and energy
+- **Proof of Stake** — locked capital
+- **Passive holding** — no cost for keeping balances idle
+
+Liquidity use itself is not the source of scarce upside.
+
+---
+
+## What Solidus does
+
+Solidus answers those two problems with a split design.
+
+### Separate money functions
+
+```text
+FLOW    →  circulation and settlement
+PRIME   →  reserve influence, earned from activity
+Reserve →  protocol buffer (fees + inactivity pressure)
+```
+
+- **FLOW** is what moves between people. Fixed supply. Transfer fee feeds Reserve.
+- **PRIME** is not a second wallet currency. It represents influence over
+  Reserve release. It is earned, held, traded only through FLOW in
+  `PrimeMarket`, or burned to redeem FLOW from Reserve.
+
+```text
+FLOW moves. PRIME stores reserve influence.
+```
+
+### Mine through liquidity use
+
+PRIME is not created from nothing. It is not mined with hardware, stake, or
+admin mint.
+
+PRIME is earned only when FLOW **circulates**: you send FLOW to someone else, a
+protocol fee leaves active supply and enters the Reserve, and eligible transfer
+volume may mint PRIME to the sender.
+
+```text
+you send FLOW to someone else
+→ fee leaves active circulation → Reserve
+→ sender may earn PRIME from eligible transfer volume
+```
+
+Circulation is the activity gate. Holding FLOW without moving it does not mint
+PRIME. Inactivity pressure eventually moves additional stale FLOW from idle
+balances into Reserve — without minting PRIME.
+
+Any nonzero outgoing user transfer resets the sender's inactivity timer.
+Receiving FLOW does not count as participation.
+
+The full loop:
+
+```text
+move FLOW → earn PRIME → redeem or trade PRIME → FLOW returns to circulation
+```
+
+Reserve is protocol state, not a user wallet. It releases FLOW only through
+budget-limited PRIME redemption.
+
+The open question is whether that split — **separate functions** plus **mining
+through use** — can sustain a closed loop on a public network without the two
+roles collapsing back into one.
 
 ---
 
@@ -26,20 +116,22 @@ This is a **live experiment**, not a finished monetary system.
 
 ```text
    FLOW
-    ↓  you send FLOW to someone
+    ↓  you send FLOW to someone else
  Activity
-    ↓  small fee → Reserve; you may earn PRIME
+    ↓  0.1% fee → Reserve; sender may earn PRIME
   PRIME
-    ↓  scarce reserve-power token
+    ↓  capped supply; non-transferable wallet-to-wallet
  Reserve power
-    ↓  redeem PRIME for FLOW (always available in MVP)
+    ↓  redeem PRIME for FLOW from Reserve (signal + budget limited)
    FLOW
 ```
 
 1. **Use FLOW** — transfer between wallets (0.1% fee goes to Reserve).
-2. **Earn PRIME** — circulation mints PRIME; early activity mints more per transfer.
-3. **Hold or trade PRIME** — not a normal ERC-20 transfer; trade via FLOW in the market, or redeem.
-4. **Redeem** — burn PRIME, receive FLOW from Reserve (floor price depends on scarcity and system activity).
+2. **Earn PRIME** — eligible transfer volume mints PRIME to the sender; rate falls as cap fills.
+3. **Hold or trade PRIME** — sell/buy via FLOW in `PrimeMarket`, or redeem.
+4. **Redeem** — burn PRIME, receive FLOW from Reserve (amount depends on reserve size, PRIME share, signals, and block budget).
+
+Self-transfers are forbidden. Sending FLOW to yourself does not count as circulation.
 
 ---
 
@@ -49,20 +141,17 @@ This is a **live experiment**, not a finished monetary system.
 |--|------|-------|
 | Role | Money in motion | Reserve influence |
 | Supply | Fixed 10B | Capped 1.2B |
-| Transfer | Free | Only via protocol (market / redeem) |
+| Transfer | Wallet-to-wallet (with fee) | Only via protocol (market / redeem) |
 | How you get it | Faucet, transfers, redeem | Earned from FLOW activity |
 
 **Tagline:** FLOW moves. PRIME stores reserve influence.
 
----
+### Faucet exception
 
-## What we are testing
-
-- Can circulation alone bootstrap a reserve-backed loop?
-- Does PRIME scarcity make early participation valuable without hardware mining?
-- Does wash trading self-limit as emission fills? (MVP expects yes around ~29% fill)
-
-We document trade-offs openly: founder allocation, bootstrap profitability, and market dynamics are part of the experiment.
+The Base Sepolia faucet is not an economic participant. It starts with a fixed
+FLOW allocation and can only distribute it outward. Faucet distributions have
+no FLOW fee and emit no PRIME. FLOW and PRIME cannot be sent back to the faucet,
+and its restricted status cannot be removed.
 
 ---
 
@@ -83,6 +172,9 @@ Chain ID: `84532`. Protocol: [solidus_mvp](https://github.com/Wezzer42/solidus_m
 
 - Not a stablecoin
 - Not passive yield / staking product
-- Not “fair for everyone” by design — it is an economic stress test
+- Not a finished monetary system — live MVP on testnet
+- Not audited or immutable yet — pre-audit protocol is **fully upgradeable**
+  (logic and parameters via proxy); **post-audit** it transitions to **immutable**
+  with upgrades disabled
 
-Read the [whitepaper](./WHITEPAPER.md) for formulas, parameters, and known trade-offs.
+Read the [whitepaper](./WHITEPAPER.md) for formulas, parameters, and contract rules.

@@ -7,7 +7,11 @@ script = "script"
 solc_version = "0.8.24"
 optimizer = true
 optimizer_runs = 200
-remappings = ["forge-std/=lib/forge-std-upstream/src/"]
+remappings = [
+    "forge-std/=lib/forge-std-upstream/src/",
+    "@openzeppelin/contracts/=lib/openzeppelin-contracts/contracts/",
+    "@openzeppelin/contracts-upgradeable/=lib/openzeppelin-contracts-upgradeable/contracts/"
+]
 
 [etherscan]
 base = { key = "${BASESCAN_API_KEY}", url = "https://api.basescan.org/api", chain = 8453 }

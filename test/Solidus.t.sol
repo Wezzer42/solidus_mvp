@@ -10,8 +10,11 @@ import {IFlowToken} from "../src/interfaces/IFlowToken.sol";
 import {IPrimeToken} from "../src/interfaces/IPrimeToken.sol";
 import {TestExchange, IERC20Like} from "../src/testnet/TestExchange.sol";
 import {TestToken} from "../src/testnet/TestToken.sol";
+import {ProtocolDeployer} from "./helpers/ProtocolDeployer.sol";
+import {ProtocolUpgradeable} from "../src/upgrade/ProtocolUpgradeable.sol";
+import {ProtocolDeployHelper} from "./helpers/ProtocolDeployHelper.sol";
 
-contract SolidusTest is Test {
+contract SolidusTest is Test, ProtocolDeployHelper {
     FlowToken internal flow;
     PrimeToken internal prime;
     Reserve internal reserve;
@@ -23,17 +26,7 @@ contract SolidusTest is Test {
     address internal bob = address(0xB0B);
 
     function setUp() public {
-        flow = new FlowToken(1_000_000 ether, 10, 0, 100);
-        prime = new PrimeToken(120_000 ether);
-        reserve = new Reserve(IFlowToken(address(flow)), IPrimeToken(address(prime)), 9_000, 4_000, 250, 5 ether);
-        market = new PrimeMarket(
-            IFlowToken(address(flow)), IPrimeToken(address(prime)), reserve, 50, 2_000, 4, _ownerPrimeAllocation()
-        );
-
-        reserve.setPrimeMarket(address(market));
-        flow.configureProtocol(address(reserve), address(market));
-        prime.setProtocolOperator(address(market), true);
-        prime.setProtocolOperator(address(reserve), true);
+        (flow, prime, reserve, market) = _deployProtocol(0, 5 ether, 1, 0);
     }
 
     function testFlowTransferPaysReserveFeeAndMintsPrime() public {
@@ -70,6 +63,153 @@ contract SolidusTest is Test {
         assertEq(flow.balanceOf(address(reserve)), 0);
     }
 
+    function testZeroTransferCannotRefreshActivity() public {
+        uint256 senderActivityBefore = flow.lastActivity(address(this));
+        uint256 recipientActivityBefore = flow.lastActivity(alice);
+        vm.warp(block.timestamp + 1 days);
+
+        vm.expectRevert(FlowToken.ZeroTransferAmount.selector);
+        flow.transfer(alice, 0);
+
+        assertEq(flow.lastActivity(address(this)), senderActivityBefore);
+        assertEq(flow.lastActivity(alice), recipientActivityBefore);
+        assertEq(flow.balanceOf(address(reserve)), 0);
+    }
+
+    function testTransferWithoutNonzeroFeeCannotRefreshActivity() public {
+        uint256 senderActivityBefore = flow.lastActivity(address(this));
+        uint256 recipientActivityBefore = flow.lastActivity(alice);
+        vm.warp(block.timestamp + 1 days);
+
+        vm.expectRevert(FlowToken.TransferFeeRequired.selector);
+        flow.transfer(alice, 999);
+
+        assertEq(flow.lastActivity(address(this)), senderActivityBefore);
+        assertEq(flow.lastActivity(alice), recipientActivityBefore);
+        assertEq(flow.balanceOf(address(reserve)), 0);
+    }
+
+    function testTransferFromWithoutNonzeroFeeCannotRefreshActivity() public {
+        flow.approve(bob, 999);
+        uint256 senderActivityBefore = flow.lastActivity(address(this));
+        uint256 recipientActivityBefore = flow.lastActivity(alice);
+        vm.warp(block.timestamp + 1 days);
+
+        vm.prank(bob);
+        vm.expectRevert(FlowToken.TransferFeeRequired.selector);
+        flow.transferFrom(address(this), alice, 999);
+
+        assertEq(flow.allowance(address(this), bob), 999, "revert must preserve allowance");
+        assertEq(flow.lastActivity(address(this)), senderActivityBefore);
+        assertEq(flow.lastActivity(alice), recipientActivityBefore);
+        assertEq(flow.balanceOf(address(reserve)), 0);
+    }
+
+    function testEveryAcceptedUserTransferPaysReserveFee() public {
+        uint256 senderActivityBefore = flow.lastActivity(address(this));
+        vm.warp(block.timestamp + 1 days);
+
+        flow.transfer(alice, 1_000);
+
+        assertEq(flow.balanceOf(address(reserve)), 1);
+        assertEq(flow.balanceOf(alice), 999);
+        assertGt(flow.lastActivity(address(this)), senderActivityBefore);
+        assertEq(flow.lastActivity(alice), block.timestamp);
+    }
+
+    function testZeroTransferFeeConfigurationIsForbidden() public {
+        uint256 currentInactivityPeriod = flow.inactivityPeriod();
+        uint256 currentInactivityFeeBps = flow.inactivityFeeBps();
+        vm.expectRevert(FlowToken.TransferFeeRequired.selector);
+        flow.setFlowParameters(0, currentInactivityPeriod, currentInactivityFeeBps);
+    }
+
+    function testServiceWalletTransfersAreFeeFreeAndDoNotEmitPrime() public {
+        uint256 reserveBefore = flow.balanceOf(address(reserve));
+        uint256 primeBefore = prime.totalSupply();
+        flow.fundServiceWallet(alice, 10_000 ether);
+        uint256 faucetBalance = flow.balanceOf(alice);
+
+        assertEq(faucetBalance, 10_000 ether);
+        assertEq(flow.balanceOf(address(reserve)), reserveBefore);
+        assertEq(prime.totalSupply(), primeBefore);
+
+        vm.expectRevert(FlowToken.ServiceWalletInboundForbidden.selector);
+        flow.transfer(alice, 1 ether);
+
+        flow.approve(bob, 1 ether);
+        vm.prank(bob);
+        vm.expectRevert(FlowToken.ServiceWalletInboundForbidden.selector);
+        flow.transferFrom(address(this), alice, 1 ether);
+
+        vm.prank(alice);
+        flow.transfer(bob, 4_000 ether);
+
+        assertEq(flow.balanceOf(bob), 4_000 ether);
+        assertEq(flow.balanceOf(alice), faucetBalance - 4_000 ether);
+        assertEq(flow.balanceOf(address(reserve)), reserveBefore);
+        assertEq(prime.totalSupply(), primeBefore);
+    }
+
+    function testServiceWalletIsProtectedFromInactivityPressure() public {
+        flow.fundServiceWallet(alice, 10_000 ether);
+        uint256 faucetBalance = flow.balanceOf(alice);
+        vm.warp(block.timestamp + 365 days);
+
+        vm.expectRevert(FlowToken.ServiceWalletProtected.selector);
+        flow.collectInactivityPressure(alice);
+
+        assertEq(flow.balanceOf(alice), faucetBalance);
+    }
+
+    function testOnlyOwnerCanManageServiceWalletsAndProtocolAddressesCannotBeServices() public {
+        vm.prank(alice);
+        vm.expectRevert(ProtocolUpgradeable.NotOwner.selector);
+        flow.setServiceWallet(alice, true);
+
+        vm.expectRevert(FlowToken.InvalidServiceWallet.selector);
+        flow.setServiceWallet(address(reserve), true);
+
+        vm.expectRevert(FlowToken.InvalidServiceWallet.selector);
+        flow.setServiceWallet(address(market), true);
+
+        flow.fundServiceWallet(alice, 1_000 ether);
+        vm.expectRevert(FlowToken.InvalidServiceWallet.selector);
+        flow.fundServiceWallet(alice, 1_000 ether);
+    }
+
+    function testServiceWalletCannotSellBuyOrRedeemPrime() public {
+        flow.transfer(alice, 20_000 ether);
+        flow.transfer(bob, 20_000 ether);
+        _mintPrime(alice, 1_000 ether);
+        _mintPrime(bob, 1_000 ether);
+        flow.seedReserve(500_000 ether);
+        flow.setServiceWallet(alice, true);
+
+        uint256 floor = reserve.quoteRedeemFloor(100 ether);
+        vm.prank(alice);
+        vm.expectRevert(PrimeMarket.ServiceWalletForbidden.selector);
+        market.placePrimeSellOrder(100 ether, floor);
+
+        vm.prank(bob);
+        market.placePrimeSellOrder(100 ether, floor);
+        vm.prank(alice);
+        flow.approve(address(market), type(uint256).max);
+        vm.prank(alice);
+        vm.expectRevert(PrimeMarket.ServiceWalletForbidden.selector);
+        market.buyPrimeFromUser(bob);
+
+        vm.prank(alice);
+        vm.expectRevert(PrimeMarket.ServiceWalletForbidden.selector);
+        market.redeemPrime(100 ether);
+
+        vm.prank(alice);
+        vm.expectRevert(Reserve.ServiceWalletForbidden.selector);
+        reserve.redeemPrime(100 ether);
+
+        assertEq(prime.balanceOf(alice), 1_000 ether);
+    }
+
     function testPrimeCannotMoveWalletToWallet() public {
         flow.transfer(alice, 10_000 ether);
         uint256 minted = prime.balanceOf(address(this));
@@ -91,17 +231,19 @@ contract SolidusTest is Test {
         prime.transferFrom(address(this), alice, minted);
     }
 
-    function testCurrentEmissionEconomicsArePrimeRushMode() public view {
+    function testCurrentEmissionEconomicsArePrimeRushMode() public {
         uint256 transferVolume = 1 ether;
         uint256 feePerFlow = (transferVolume * flow.transferFeeBps()) / 10_000;
         uint256 rewardVolume = (transferVolume * market.circulationRewardBps()) / 10_000;
         uint256 primeMintedPerFlow = market.quotePrimeForFlow(rewardVolume);
-        uint256 maxRedeemValuePerFlow = (primeMintedPerFlow * reserve.maxClaimPerPrime()) / 1e18;
+
+        flow.seedReserve(500_000 ether);
+        _mintPrime(address(this), primeMintedPerFlow);
+        uint256 redeemFloorPerFlow = reserve.quoteRedeemFloor(primeMintedPerFlow);
 
         assertEq(feePerFlow, 0.001 ether);
         assertEq(primeMintedPerFlow, 0.001 ether);
-        assertEq(maxRedeemValuePerFlow, 0.005 ether);
-        assertGt(maxRedeemValuePerFlow, feePerFlow);
+        assertGt(redeemFloorPerFlow, feePerFlow);
     }
 
     function testUsersCanSettlePrimeForFlowThroughMarket() public {
@@ -196,18 +338,15 @@ contract SolidusTest is Test {
     }
 
     function testNearCapPrimeSettlementDoesNotEmitDuringFlowPayment() public {
-        FlowToken localFlow = new FlowToken(1_000_000 ether, 10, 0, 100);
-        PrimeToken localPrime = new PrimeToken(1_000 ether);
-        Reserve localReserve =
-            new Reserve(IFlowToken(address(localFlow)), IPrimeToken(address(localPrime)), 9_000, 4_000, 250, 5 ether);
-        PrimeMarket localMarket = new PrimeMarket(
-            IFlowToken(address(localFlow)), IPrimeToken(address(localPrime)), localReserve, 10_000, 10_000, 0, 0
-        );
-
-        localReserve.setPrimeMarket(address(localMarket));
-        localFlow.configureProtocol(address(localReserve), address(localMarket));
-        localPrime.setProtocolOperator(address(localMarket), true);
-        localPrime.setProtocolOperator(address(localReserve), true);
+        ProtocolDeployer.InitConfig memory cfg = _protocolConfig(0, 5 ether, 0, 0);
+        cfg.primeCap = 1_000 ether;
+        cfg.baseEmissionBps = 10_000;
+        cfg.circulationRewardBps = 10_000;
+        FlowToken localFlow;
+        PrimeToken localPrime;
+        Reserve localReserve;
+        PrimeMarket localMarket;
+        (localFlow, localPrime, localReserve, localMarket) = _deployCustom(cfg);
         localFlow.transfer(alice, 10 ether);
 
         localPrime.setProtocolOperator(address(this), true);
@@ -322,8 +461,8 @@ contract SolidusTest is Test {
         uint256 smallMint = 1_000 ether; // tiny vs 120_000 ether cap
         prime.protocolMint(address(this), smallMint);
 
-        // AR is ~50% (500k seeded into reserve out of 1M total),
-        // scarcityFactor = (120000 - 1000) / 120000 ~ 0.99  =>  payout ~ maxClaimPerPrime
+        // AR is ~50% (500k seeded into reserve out of 1M total), and scarce PRIME
+        // receives pro-rata reserve power gated by the stronger signal.
         uint256 quote = reserve.quoteRedeem(smallMint);
         assertGt(quote, 0, "scarcity should give non-zero payout even at healthy AR");
 
@@ -353,13 +492,13 @@ contract SolidusTest is Test {
         prime.protocolMint(address(this), 10_000 ether);
 
         uint256 minted = prime.balanceOf(address(this));
-        uint256 quote = reserve.quoteRedeem(minted / 2);
+        (uint256 quote, uint256 expectedBurn) = reserve.quoteRedeemBurn(minted / 2);
         uint256 flowBefore = flow.balanceOf(address(this));
 
         market.redeemPrime(minted / 2, quote);
 
         assertEq(flow.balanceOf(address(this)), flowBefore + quote);
-        assertEq(prime.balanceOf(address(this)), minted - (minted / 2));
+        assertEq(prime.balanceOf(address(this)), minted - expectedBurn);
     }
 
     function testRedeemRespectsMinFlowOut() public {
@@ -393,8 +532,9 @@ contract SolidusTest is Test {
     function testRejectsUnsafeSaturationPower() public {
         uint256 ownerAllocation = _ownerPrimeAllocation();
 
+        ProtocolDeployer deployer = new ProtocolDeployer();
         vm.expectRevert(PrimeMarket.SaturationPowerTooHigh.selector);
-        new PrimeMarket(IFlowToken(address(flow)), IPrimeToken(address(prime)), reserve, 50, 2_000, 11, ownerAllocation);
+        deployer.deployMarket(IFlowToken(address(flow)), IPrimeToken(address(prime)), reserve, 50, 2_000, 11, ownerAllocation, address(this));
     }
 
     function testNearPrimeCapDoesNotExceedCap() public {
@@ -418,7 +558,7 @@ contract SolidusTest is Test {
         assertEq((prime.totalSupply() * 10_000) / prime.cap(), 2_000);
     }
 
-    function testOwnerPrimeAllocationDoesNotCompressInitialEmission() public {
+    function testOwnerPrimeAllocationCompressesInitialEmission() public {
         uint256 ownerAllocation = _ownerPrimeAllocation();
 
         prime.setProtocolOperator(address(this), true);
@@ -427,22 +567,25 @@ contract SolidusTest is Test {
 
         uint256 volume = 10_000 ether;
         uint256 raw = (volume * market.baseEmissionBps()) / 10_000;
+        uint256 expectedAtTwentyPercentFill = (raw * 8_000) / 10_000;
 
-        assertEq(market.quotePrimeForFlow(volume), raw);
+        assertEq(market.quotePrimeForFlow(volume), expectedAtTwentyPercentFill);
         assertEq(market.supplyRatioBps(), OWNER_PRIME_ALLOCATION_BPS);
-        assertEq(market.emissionSupplyRatioBps(), 0);
+        assertEq(market.emissionSupplyRatioBps(), OWNER_PRIME_ALLOCATION_BPS);
     }
 
     function testRejectsEmissionExcludedSupplyAtOrAboveCap() public {
         uint256 primeCap = prime.cap();
 
+        ProtocolDeployer deployer = new ProtocolDeployer();
         vm.expectRevert(PrimeMarket.EmissionExcludedSupplyTooHigh.selector);
-        new PrimeMarket(IFlowToken(address(flow)), IPrimeToken(address(prime)), reserve, 50, 2_000, 4, primeCap);
+        deployer.deployMarket(IFlowToken(address(flow)), IPrimeToken(address(prime)), reserve, 50, 2_000, 4, primeCap, address(this));
     }
 
     function testQuoteRedeemZeroStates() public {
+        ProtocolDeployer deployer = new ProtocolDeployer();
         Reserve emptyReserve =
-            new Reserve(IFlowToken(address(flow)), IPrimeToken(address(prime)), 9_000, 4_000, 250, 5 ether);
+            deployer.deployReserve(IFlowToken(address(flow)), IPrimeToken(address(prime)), 9_000, 4_000, 250, 5 ether, address(this));
         assertEq(emptyReserve.quoteRedeem(1 ether), 0);
 
         assertEq(reserve.quoteRedeem(0), 0);
@@ -505,9 +648,10 @@ contract SolidusTest is Test {
         uint256 amount = uint256(primeAmount) % (10_000 ether + 1);
         uint256 quote = reserve.quoteRedeem(amount);
         uint256 reserveBudget = (flow.balanceOf(address(reserve)) * reserve.maxReleaseBps()) / 10_000;
+        uint256 proRataClaim = (flow.balanceOf(address(reserve)) * amount) / prime.totalSupply();
 
         assertLe(quote, reserveBudget);
-        assertLe(quote, (amount * reserve.maxClaimPerPrime()) / 1e18);
+        assertLe(quote, proRataClaim);
     }
 
     function testFuzz_PrimeQuoteNeverExceedsRawEmission(uint128 flowVolume) public view {
@@ -653,27 +797,23 @@ contract SolidusTest is Test {
         reserve.redeemPrime(alicePrime);
     }
 
-    // BREAK-2: Passing more PRIME than the budget requires burns the excess for free.
-    //          Optimal: burn budget/maxClaimPerPrime PRIME; naive: burn all PRIME.
-    function testBreak_OverburningPrimeWastesSupply() public {
+    // BREAK-2: Passing more PRIME than the budget requires burns only the amount
+    //          needed to capture the current block budget.
+    function testBreak_BlockBudgetCannotOverburnPrime() public {
         _forceARBelowThreshold();
 
-        // Mint a large stack to address(this) (sole holder = 100% pro-rata).
         _mintPrime(address(this), 50_000 ether);
 
-        uint256 budget = (flow.balanceOf(address(reserve)) * reserve.maxReleaseBps()) / 10_000;
-        uint256 currentPayout = reserve.linearPayoutPerPrime(reserve.activeRatioBps());
-        uint256 optimalPrime = (budget * 1e18) / currentPayout; // exact PRIME to capture budget at current AR
+        uint256 primeBefore = prime.balanceOf(address(this));
+        (uint256 quotedFlow, uint256 quotedBurn) = reserve.quoteRedeemBurn(primeBefore);
+        assertGt(quotedBurn, 0);
+        assertLt(quotedBurn, primeBefore, "block budget should limit PRIME burn");
 
-        // Naive redemption: burn all 50k PRIME to capture the budget.
-        uint256 naiveFlowReceived = reserve.quoteRedeem(50_000 ether);
+        uint256 flowBefore = flow.balanceOf(address(this));
+        reserve.redeemPrime(primeBefore);
 
-        // Optimal redemption: burn only optimalPrime.
-        uint256 optimalFlowReceived = reserve.quoteRedeem(optimalPrime);
-
-        // Both quotes are equal within 1 wei (budget-limited); naive burns far more PRIME.
-        assertApproxEqAbs(naiveFlowReceived, optimalFlowReceived, 1, "same FLOW within 1 wei");
-        assertGt(50_000 ether, optimalPrime, "naive burns more PRIME for the same FLOW");
+        assertEq(flow.balanceOf(address(this)) - flowBefore, quotedFlow);
+        assertEq(primeBefore - prime.balanceOf(address(this)), quotedBurn);
     }
 
     // BREAK-3: The per-block release is bounded by min(maxReleaseBps, deficitRelease).
@@ -692,16 +832,20 @@ contract SolidusTest is Test {
         assertLe(received, maxBudget);
     }
 
-    // BREAK-4: At very high reserve-to-prime ratio, maxClaimPerPrime caps the payout,
-    //          not the pro-rata share.  Ensures the reserve cannot be drained in one call.
-    function testBreak_PerPrimeCapBindsWhenReserveIsLarge() public {
+    // BREAK-4: At very high reserve-to-prime ratio, there is no hard per-PRIME cap.
+    //          The floor is pro-rata reserve power, while the actual quote remains budget-limited.
+    function testBreak_ProRataPowerReplacesHardPerPrimeCap() public {
         // Seed 600k: reserve > 60% of supply -> AR = 40%, full AR stress.
         flow.seedReserve(600_000 ether);
         _mintPrime(address(this), 1 ether); // tiny supply → enormous pro-rata
 
-        // proRataClaim = 600_000 ether; perPrimeClaim = 1 ether * 5 = 5 ether.
+        uint256 floor = reserve.quoteRedeemFloor(1 ether);
         uint256 quote = reserve.quoteRedeem(1 ether);
-        assertLe(quote, 5 ether, "perPrime cap must dominate");
+        uint256 budget = (flow.balanceOf(address(reserve)) * reserve.maxReleaseBps()) / 10_000;
+
+        assertApproxEqAbs(floor, 600_000 ether, 1, "floor should equal full pro-rata share");
+        assertEq(quote, budget, "actual quote should still be budget-limited");
+        assertGt(floor, reserve.maxClaimPerPrime(), "legacy cap no longer limits floor");
     }
 
     // BREAK-5: AR is restored upward across consecutive redemption blocks.
@@ -806,18 +950,12 @@ contract SolidusTest is Test {
     // BREAK-9: collectInactivityPressure reverts for accounts that are still within
     //          the inactivity window.  Deployed with inactivityPeriod > 0 to test guard.
     function testBreak_InactivityPressureBlockedWhileAccountIsActive() public {
-        FlowToken localFlow = new FlowToken(1_000_000 ether, 10, 30 days, 100);
-        PrimeToken localPrime = new PrimeToken(120_000 ether);
-        Reserve localReserve =
-            new Reserve(IFlowToken(address(localFlow)), IPrimeToken(address(localPrime)), 9_000, 4_000, 250, 5 ether);
-        PrimeMarket localMarket = new PrimeMarket(
-            IFlowToken(address(localFlow)), IPrimeToken(address(localPrime)), localReserve, 50, 2_000, 4, 24_000 ether
-        );
-        localReserve.setPrimeMarket(address(localMarket));
-        localFlow.configureProtocol(address(localReserve), address(localMarket));
-        localPrime.setProtocolOperator(address(localMarket), true);
-        localPrime.setProtocolOperator(address(localReserve), true);
-
+        ProtocolDeployer.InitConfig memory cfg = _protocolConfig(30 days, 5 ether, 4, 24_000 ether);
+        FlowToken localFlow;
+        PrimeToken localPrime;
+        Reserve localReserve;
+        PrimeMarket localMarket;
+        (localFlow, localPrime, localReserve, localMarket) = _deployCustom(cfg);
         localFlow.transfer(alice, 10_000 ether);
 
         // alice was just active — collecting pressure should revert.
@@ -831,13 +969,45 @@ contract SolidusTest is Test {
         assertGt(localFlow.balanceOf(address(localReserve)), reserveBefore);
     }
 
+    function testInactivityPressureOnlyRewardsReserveAndResetsPeriod() public {
+        FlowToken localFlow;
+        PrimeToken localPrime;
+        Reserve localReserve;
+        PrimeMarket localMarket;
+        (localFlow, localPrime, localReserve, localMarket) = _deployCustom(_protocolConfig(30 days, 0, 1, 0));
+        localFlow.transfer(alice, 10_000 ether);
+
+        vm.prank(bob);
+        vm.expectRevert(FlowToken.AccountActive.selector);
+        localFlow.collectInactivityPressure(alice);
+
+        vm.warp(block.timestamp + 30 days);
+        uint256 aliceBefore = localFlow.balanceOf(alice);
+        uint256 callerBefore = localFlow.balanceOf(bob);
+        uint256 reserveBefore = localFlow.balanceOf(address(localReserve));
+        uint256 expected = (aliceBefore * localFlow.inactivityFeeBps()) / 10_000;
+
+        vm.prank(bob);
+        uint256 collected = localFlow.collectInactivityPressure(alice);
+
+        assertEq(collected, expected);
+        assertEq(localFlow.balanceOf(alice), aliceBefore - expected);
+        assertEq(localFlow.balanceOf(bob), callerBefore);
+        assertEq(localFlow.balanceOf(address(localReserve)), reserveBefore + expected);
+
+        vm.roll(block.number + 1);
+        vm.prank(bob);
+        vm.expectRevert(FlowToken.AccountActive.selector);
+        localFlow.collectInactivityPressure(alice);
+    }
+
     // BREAK-10: Placing a sell order whose price is at the redemption floor works;
     //           placing one below it reverts.  Guards the P2P market floor.
     function testBreak_SellOrderFloorEnforcedDuringActiveRedemption() public {
         _forceARBelowThreshold();
         _mintPrime(address(this), 5_000 ether);
 
-        uint256 floor = reserve.quoteRedeem(1_000 ether);
+        uint256 floor = reserve.quoteRedeemFloor(1_000 ether);
         assertGt(floor, 0, "floor should be positive when redemption is open");
 
         vm.expectRevert(PrimeMarket.PriceBelowRedemptionValue.selector);
@@ -894,8 +1064,7 @@ contract SolidusTest is Test {
         // Stage A: supply near cap → scarcityFactor ≈ 0  (1000 / 120000)
         _mintPrime(address(this), cap - 1_000 ether);
         uint256 payoutNearCap = reserve.linearPayoutPerPrime(reserve.activeRatioBps());
-        // arFactor = 0 (AR is healthy, nothing seeded); scarcityFactor ≈ 0.0083
-        // → payout ≈ 5 × 0.0083 ≈ 0.042 FLOW/PRIME
+        // No reserve is seeded, so effective payout is zero even if scarcity exists.
 
         // Stage B: operator-burn down to 1 000 ether → scarcityFactor ≈ 0.992
         prime.setProtocolOperator(address(this), true);
@@ -903,11 +1072,9 @@ contract SolidusTest is Test {
         prime.setProtocolOperator(address(this), false);
 
         uint256 payoutNearZero = reserve.linearPayoutPerPrime(reserve.activeRatioBps());
-        // scarcityFactor = 119_000 / 120_000 ≈ 0.992 → payout ≈ 4.96 FLOW/PRIME
 
-        assertGt(payoutNearZero, payoutNearCap, "scarcer supply -> higher per-PRIME payout");
-        // Near-zero supply should approach maxClaimPerPrime (within 2%)
-        assertGt(payoutNearZero, (reserve.maxClaimPerPrime() * 98) / 100, "near-zero supply ~ max payout");
+        assertEq(payoutNearCap, 0, "no reserve means no payout");
+        assertEq(payoutNearZero, 0, "scarcity alone cannot pay without reserve");
     }
 
     // BREAK-S2: When PRIME is scarce, the deficit throttle is overridden.
@@ -916,9 +1083,7 @@ contract SolidusTest is Test {
         // Seed reserve: AR drops to ~50 %, well below ceiling but demonstrates the point.
         flow.seedReserve(500_000 ether);
 
-        // Mint enough PRIME that perPrimeClaim > maxReserveRelease so budget becomes binding.
-        // At 5k supply: scarcityFactor~=0.958, payout~=4.79 FLOW/PRIME
-        // perPrimeClaim = 5000 * 4.79 = 23950 > maxReserveRelease = 12500 => budget caps it.
+        // Mint enough PRIME that pro-rata floor exceeds maxReserveRelease, so budget becomes binding.
         _mintPrime(address(this), 5_000 ether);
 
         uint256 currentReserve = flow.balanceOf(address(reserve));
@@ -931,12 +1096,12 @@ contract SolidusTest is Test {
 
         // Quote is budget-limited to exactly maxReserveRelease.
         assertLe(quote, expectedBudget, "quote never exceeds per-block budget");
-        // With perPrimeClaim >> budget, the budget is the binding constraint.
+        // With pro-rata floor >> budget, the budget is the binding constraint.
         assertApproxEqAbs(quote, expectedBudget, expectedBudget / 50, "scarcity driver unlocks full 2.5%/block budget");
     }
 
     // BREAK-S3: Wash-trading ROI is positive from the very first PRIME minted.
-    //           Earning PRIME costs ≈ 1× in fees; payout at near-zero supply is ≈ 5×.
+    //           Earning PRIME costs ≈ 1× in fees; payout can exceed cost while supply is scarce.
     function testBreak_FirstPrimeHasPositiveROI() public {
         // Seed a meaningful reserve so there is FLOW to claim.
         flow.seedReserve(100_000 ether);
@@ -949,11 +1114,11 @@ contract SolidusTest is Test {
         // Fee paid to reserve from this transfer.
         uint256 feePaid = (10_000 ether * flow.transferFeeBps()) / 10_000;
 
-        // Payout: supply is tiny (just minted) → scarcityFactor ≈ 1 → payout ≈ 5 FLOW/PRIME.
+        // Payout: supply is tiny (just minted) → scarcityFactor ≈ 1, so pro-rata reserve power dominates.
         uint256 payoutPerPrime = reserve.linearPayoutPerPrime(reserve.activeRatioBps());
         uint256 totalPayout = (primeMinted * payoutPerPrime) / 1e18;
 
-        // 5× leverage: payout ≫ fee cost (this is the intended bootstrap incentive).
+        // Early leverage: payout > fee cost (this is the intended bootstrap incentive).
         assertGt(totalPayout, feePaid, "wash-trading profit: payout > fee paid");
     }
 
@@ -991,7 +1156,7 @@ contract SolidusTest is Test {
         // Case A: supply at cap but AR stressed → AR signal keeps redemption open.
         _mintPrime(address(this), prime.cap());
         uint256 quoteAtCap = reserve.quoteRedeem(1 ether);
-        // scarcityFactor = 0; arFactor = (9000-5000)/5000 = 0.8 → payout = 4 FLOW/PRIME
+        // scarcityFactor = 0; arFactor = (9000-5000)/5000 = 0.8 → pro-rata payout remains positive.
         assertGt(quoteAtCap, 0, "AR stress keeps redemption open even at cap");
 
         // Case B: supply tiny but AR above ceiling → scarcity signal keeps redemption open.

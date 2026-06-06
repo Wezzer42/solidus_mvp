@@ -6,8 +6,6 @@ import {FlowToken} from "../src/FlowToken.sol";
 import {PrimeToken} from "../src/PrimeToken.sol";
 import {PrimeMarket} from "../src/PrimeMarket.sol";
 import {Reserve} from "../src/Reserve.sol";
-import {IFlowToken} from "../src/interfaces/IFlowToken.sol";
-import {IPrimeToken} from "../src/interfaces/IPrimeToken.sol";
 
 contract SmokeSolidus is Script {
     // ── Deprecated (v1 — no reserve pre-seed, old threshold redemption) ────────
@@ -29,8 +27,6 @@ contract SmokeSolidus is Script {
         vm.startBroadcast(deployer);
 
         _checkMainOwnership(deployer);
-        _checkIsolatedMechanics(deployer);
-
         vm.stopBroadcast();
     }
 
@@ -38,10 +34,12 @@ contract SmokeSolidus is Script {
         FlowToken mainFlow = FlowToken(MAIN_FLOW);
         PrimeToken mainPrime = PrimeToken(MAIN_PRIME);
         Reserve mainReserve = Reserve(MAIN_RESERVE);
+        PrimeMarket mainMarket = PrimeMarket(MAIN_MARKET);
 
         require(mainFlow.owner() == deployer, "main flow owner mismatch");
         require(mainPrime.owner() == deployer, "main prime owner mismatch");
         require(mainReserve.owner() == deployer, "main reserve owner mismatch");
+        require(mainMarket.owner() == deployer, "main market owner mismatch");
 
         mainFlow.transferOwnership(deployer);
         mainFlow.acceptOwnership();
@@ -54,96 +52,8 @@ contract SmokeSolidus is Script {
         mainReserve.transferOwnership(deployer);
         mainReserve.acceptOwnership();
         require(mainReserve.owner() == deployer, "main reserve ownership roundtrip failed");
-    }
-
-    function _checkIsolatedMechanics(address deployer) internal {
-        FlowToken flow = new FlowToken({
-            maxSupply_: 1_000_000 ether, transferFeeBps_: 10, inactivityPeriod_: 0, inactivityFeeBps_: 100
-        });
-        PrimeToken prime = new PrimeToken(120_000 ether);
-        Reserve reserve = new Reserve({
-            flow_: IFlowToken(address(flow)),
-            prime_: IPrimeToken(address(prime)),
-            maxRedeemActiveRatioBps_: 9_000,
-            minRedeemActiveRatioBps_: 4_000,
-            maxReleaseBps_: 250,
-            maxClaimPerPrime_: 5 ether
-        });
-        PrimeMarket market = new PrimeMarket({
-            flow_: IFlowToken(address(flow)),
-            prime_: IPrimeToken(address(prime)),
-            reserve_: reserve,
-            baseEmissionBps_: 50,
-            circulationRewardBps_: 2_000,
-            saturationPower_: 4,
-            emissionExcludedSupply_: 0
-        });
-
-        reserve.setPrimeMarket(address(market));
-        flow.configureProtocol(address(reserve), address(market));
-        prime.setProtocolOperator(address(market), true);
-        prime.setProtocolOperator(address(reserve), true);
-
-        _checkInactivityPressure(flow, reserve);
-        _checkRedeemAndMarket(flow, prime, reserve, market, deployer);
-    }
-
-    function _checkInactivityPressure(FlowToken flow, Reserve reserve) internal {
-        flow.transfer(ALICE, 10_000 ether);
-
-        uint256 aliceBefore = flow.balanceOf(ALICE);
-        uint256 reserveBefore = flow.balanceOf(address(reserve));
-
-        uint256 pressure = flow.collectInactivityPressure(ALICE);
-
-        require(pressure > 0, "inactivity pressure was zero");
-        require(flow.balanceOf(ALICE) == aliceBefore - pressure, "inactive account not charged");
-        require(flow.balanceOf(address(reserve)) == reserveBefore + pressure, "reserve did not receive pressure");
-    }
-
-    function _checkRedeemAndMarket(
-        FlowToken flow,
-        PrimeToken prime,
-        Reserve reserve,
-        PrimeMarket market,
-        address deployer
-    ) internal {
-        flow.seedReserve(500_000 ether);
-        prime.setProtocolOperator(deployer, true);
-        prime.protocolMint(deployer, 10_000 ether);
-        prime.setProtocolOperator(deployer, false);
-
-        uint256 redeemAmount = 1_000 ether;
-        uint256 quote = reserve.quoteRedeem(redeemAmount);
-        require(quote > 0, "redeem quote is zero");
-
-        uint256 flowBefore = flow.balanceOf(deployer);
-        uint256 primeBefore = prime.balanceOf(deployer);
-        uint256 released = reserve.redeemPrime(redeemAmount, quote);
-        require(released == quote, "redeem released unexpected amount");
-        require(flow.balanceOf(deployer) == flowBefore + quote, "redeem did not return flow");
-        require(prime.balanceOf(deployer) == primeBefore - redeemAmount, "redeem did not burn prime");
-
-        _checkMarketOrder(reserve, market, deployer, redeemAmount);
-    }
-
-    function _checkMarketOrder(Reserve reserve, PrimeMarket market, address deployer, uint256 redeemAmount) internal {
-        uint256 floor = reserve.quoteRedeem(redeemAmount);
-        require(floor > 0, "order floor is zero");
-
-        market.placePrimeSellOrder(redeemAmount, floor);
-        (uint256 orderAmount, uint256 orderPrice) = market.sellOrders(deployer);
-        require(orderAmount == redeemAmount && orderPrice == floor, "order not placed");
-        require(market.activeOrderIdOf(deployer) == 1, "active order id not set");
-        (address seller, uint256 listedPrime, uint256 listedPrice, bool active) = market.orders(1);
-        require(
-            seller == deployer && listedPrime == redeemAmount && listedPrice == floor && active, "order not enumerable"
-        );
-
-        market.cancelPrimeSellOrder();
-        (uint256 cancelledAmount, uint256 cancelledPrice) = market.sellOrders(deployer);
-        require(cancelledAmount == 0 && cancelledPrice == 0, "order not cancelled");
-        (,,, bool cancelledActive) = market.orders(1);
-        require(!cancelledActive, "enumerable order not cancelled");
+        mainMarket.transferOwnership(deployer);
+        mainMarket.acceptOwnership();
+        require(mainMarket.owner() == deployer, "main market ownership roundtrip failed");
     }
 }

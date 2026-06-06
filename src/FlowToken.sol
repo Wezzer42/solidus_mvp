@@ -3,31 +3,29 @@ pragma solidity ^0.8.24;
 
 import {SimpleERC20} from "./token/SimpleERC20.sol";
 import {IPrimeMarket} from "./interfaces/IPrimeMarket.sol";
+import {ProtocolUpgradeable} from "./upgrade/ProtocolUpgradeable.sol";
 
-contract FlowToken is SimpleERC20 {
-    uint256 public immutable maxSupply;
+contract FlowToken is SimpleERC20, ProtocolUpgradeable {
+    uint256 public maxSupply;
     uint256 public transferFeeBps;
     uint256 public inactivityPeriod;
     uint256 public inactivityFeeBps;
 
-    address public owner;
-    address public pendingOwner;
     address public reserve;
     address public primeMarket;
     bool public configured;
 
     mapping(address => uint256) public lastActivity;
     mapping(address => uint256) public lastPressureBlock;
+    mapping(address => bool) public serviceWallets;
 
     event ProtocolConfigured(address indexed reserve, address indexed primeMarket);
     event TransferFeePaid(address indexed from, uint256 fee);
     event ActivityRefreshed(address indexed account, uint256 timestamp);
     event InactivityPressureCollected(address indexed account, uint256 amount);
-    event OwnershipTransferStarted(address indexed currentOwner, address indexed pendingOwner);
-    event OwnershipTransferred(address indexed previousOwner, address indexed newOwner);
+    event ServiceWalletSet(address indexed account, bool allowed);
+    event FlowParametersUpdated(uint256 transferFeeBps, uint256 inactivityPeriod, uint256 inactivityFeeBps);
 
-    error NotOwner();
-    error NotPendingOwner();
     error NotReserve();
     error AlreadyConfigured();
     error NotConfigured();
@@ -35,23 +33,43 @@ contract FlowToken is SimpleERC20 {
     error AccountActive();
     error DirectReserveTransferForbidden();
     error SelfTransferForbidden();
+    error ServiceWalletProtected();
+    error InvalidServiceWallet();
+    error ServiceWalletInboundForbidden();
+    error ServiceWalletPermanent();
+    error ReserveProtected();
+    error ZeroTransferAmount();
+    error TransferFeeRequired();
+    error InvalidProtocolAddress();
+    error InvalidSupply();
+    error InvalidInactivityPeriod();
 
-    constructor(uint256 maxSupply_, uint256 transferFeeBps_, uint256 inactivityPeriod_, uint256 inactivityFeeBps_)
-        SimpleERC20("Solidus FLOW", "FLOW", 18)
-    {
+    /// @custom:oz-upgrades-unsafe-allow constructor
+    constructor() {
+        _disableInitializers();
+    }
+
+    function initialize(
+        uint256 maxSupply_,
+        uint256 transferFeeBps_,
+        uint256 inactivityPeriod_,
+        uint256 inactivityFeeBps_,
+        address owner_
+    ) external initializer {
+        if (maxSupply_ == 0) revert InvalidSupply();
+        if (transferFeeBps_ == 0) revert TransferFeeRequired();
+        if (inactivityPeriod_ == 0) revert InvalidInactivityPeriod();
         if (transferFeeBps_ > 200 || inactivityFeeBps_ > 1_000) revert FeeTooHigh();
-        owner = msg.sender;
+        __ProtocolUpgradeable_init(owner_);
+        name = "Solidus FLOW";
+        symbol = "FLOW";
+        decimals = 18;
         maxSupply = maxSupply_;
         transferFeeBps = transferFeeBps_;
         inactivityPeriod = inactivityPeriod_;
         inactivityFeeBps = inactivityFeeBps_;
-        _mint(msg.sender, maxSupply_);
-        lastActivity[msg.sender] = block.timestamp;
-    }
-
-    modifier onlyOwner() {
-        if (msg.sender != owner) revert NotOwner();
-        _;
+        _mint(owner_, maxSupply_);
+        lastActivity[owner_] = block.timestamp;
     }
 
     modifier onlyConfigured() {
@@ -59,33 +77,64 @@ contract FlowToken is SimpleERC20 {
         _;
     }
 
-    function configureProtocol(address reserve_, address primeMarket_) external onlyOwner {
+    function setFlowParameters(uint256 transferFeeBps_, uint256 inactivityPeriod_, uint256 inactivityFeeBps_)
+        external
+        onlyOwner
+        whenMutable
+    {
+        if (transferFeeBps_ == 0) revert TransferFeeRequired();
+        if (inactivityPeriod_ == 0) revert InvalidInactivityPeriod();
+        if (transferFeeBps_ > 200 || inactivityFeeBps_ > 1_000) revert FeeTooHigh();
+        transferFeeBps = transferFeeBps_;
+        inactivityPeriod = inactivityPeriod_;
+        inactivityFeeBps = inactivityFeeBps_;
+        emit FlowParametersUpdated(transferFeeBps_, inactivityPeriod_, inactivityFeeBps_);
+    }
+
+    function configureProtocol(address reserve_, address primeMarket_) external onlyOwner whenMutable {
         if (configured) revert AlreadyConfigured();
+        if (
+            reserve_ == address(0) || primeMarket_ == address(0) || reserve_ == primeMarket_ || reserve_.code.length == 0
+                || primeMarket_.code.length == 0
+        ) {
+            revert InvalidProtocolAddress();
+        }
         reserve = reserve_;
         primeMarket = primeMarket_;
         configured = true;
         emit ProtocolConfigured(reserve_, primeMarket_);
     }
 
-    function transferOwnership(address newOwner) external onlyOwner {
-        pendingOwner = newOwner;
-        emit OwnershipTransferStarted(owner, newOwner);
+    function setServiceWallet(address account, bool allowed) external onlyOwner whenMutable {
+        if (!allowed) revert ServiceWalletPermanent();
+        _setServiceWallet(account, allowed);
     }
 
-    function acceptOwnership() external {
-        if (msg.sender != pendingOwner) revert NotPendingOwner();
-        address previousOwner = owner;
-        owner = msg.sender;
-        pendingOwner = address(0);
-        emit OwnershipTransferred(previousOwner, msg.sender);
+    function fundServiceWallet(address account, uint256 amount)
+        external
+        onlyOwner
+        onlyConfigured
+        whenMutable
+        whenNotPaused
+    {
+        if (serviceWallets[account]) revert InvalidServiceWallet();
+        _validateServiceWallet(account);
+        _transfer(msg.sender, account, amount);
+        _setServiceWallet(account, true);
     }
 
-    function transfer(address to, uint256 amount) public override onlyConfigured returns (bool) {
+    function transfer(address to, uint256 amount) public override onlyConfigured whenNotPaused returns (bool) {
         _transferWithProtocolFee(msg.sender, to, amount);
         return true;
     }
 
-    function transferFrom(address from, address to, uint256 amount) public override onlyConfigured returns (bool) {
+    function transferFrom(address from, address to, uint256 amount)
+        public
+        override
+        onlyConfigured
+        whenNotPaused
+        returns (bool)
+    {
         uint256 currentAllowance = allowance[from][msg.sender];
         if (currentAllowance < amount) revert InsufficientAllowance();
         if (currentAllowance != type(uint256).max) {
@@ -96,7 +145,9 @@ contract FlowToken is SimpleERC20 {
         return true;
     }
 
-    function collectInactivityPressure(address account) external onlyConfigured returns (uint256 amount) {
+    function collectInactivityPressure(address account) external onlyConfigured whenNotPaused returns (uint256 amount) {
+        if (account == reserve) revert ReserveProtected();
+        if (serviceWallets[account]) revert ServiceWalletProtected();
         if (block.timestamp < lastActivity[account] + inactivityPeriod) revert AccountActive();
         if (lastPressureBlock[account] == block.number) revert AccountActive();
         amount = (balanceOf[account] * inactivityFeeBps) / 10_000;
@@ -106,20 +157,16 @@ contract FlowToken is SimpleERC20 {
         lastActivity[account] = block.timestamp;
         lastPressureBlock[account] = block.number;
         emit InactivityPressureCollected(account, amount);
-        emit ActivityRefreshed(account, block.timestamp);
     }
 
-    function seedReserve(uint256 amount) external onlyOwner onlyConfigured {
+    function seedReserve(uint256 amount) external onlyOwner onlyConfigured whenMutable whenNotPaused {
         _transfer(msg.sender, reserve, amount);
-        lastActivity[msg.sender] = block.timestamp;
-        emit ActivityRefreshed(msg.sender, block.timestamp);
     }
 
-    function reserveTransfer(address to, uint256 amount) external {
+    function reserveTransfer(address to, uint256 amount) external whenNotPaused {
         if (msg.sender != reserve) revert NotReserve();
+        if (serviceWallets[to]) revert ServiceWalletInboundForbidden();
         _transfer(reserve, to, amount);
-        lastActivity[to] = block.timestamp;
-        emit ActivityRefreshed(to, block.timestamp);
     }
 
     function activeSupply() external view returns (uint256) {
@@ -127,10 +174,13 @@ contract FlowToken is SimpleERC20 {
     }
 
     function _transferWithProtocolFee(address from, address to, uint256 amount) internal {
+        if (amount == 0) revert ZeroTransferAmount();
         if (from == to) revert SelfTransferForbidden();
         if (to == reserve) revert DirectReserveTransferForbidden();
+        if (serviceWallets[to]) revert ServiceWalletInboundForbidden();
 
-        uint256 fee = (amount * transferFeeBps) / 10_000;
+        bool serviceTransfer = serviceWallets[from];
+        uint256 fee = serviceTransfer ? 0 : (amount * transferFeeBps) / 10_000;
         uint256 net = amount - fee;
 
         if (fee > 0) {
@@ -139,13 +189,24 @@ contract FlowToken is SimpleERC20 {
         }
         _transfer(from, to, net);
 
-        lastActivity[from] = block.timestamp;
-        lastActivity[to] = block.timestamp;
-        emit ActivityRefreshed(from, block.timestamp);
-        emit ActivityRefreshed(to, block.timestamp);
+        if (!serviceTransfer) {
+            lastActivity[from] = block.timestamp;
+            emit ActivityRefreshed(from, block.timestamp);
+        }
 
-        if (primeMarket != address(0)) {
+        if (primeMarket != address(0) && !serviceTransfer) {
             IPrimeMarket(primeMarket).onFlowTransfer(from, to, amount, net);
         }
+    }
+
+    function _setServiceWallet(address account, bool allowed) internal {
+        _validateServiceWallet(account);
+        if (serviceWallets[account]) revert InvalidServiceWallet();
+        serviceWallets[account] = allowed;
+        emit ServiceWalletSet(account, allowed);
+    }
+
+    function _validateServiceWallet(address account) internal view {
+        if (account == address(0) || account == reserve || account == primeMarket) revert InvalidServiceWallet();
     }
 }

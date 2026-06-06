@@ -4,16 +4,17 @@ pragma solidity ^0.8.24;
 import {IFlowToken} from "./interfaces/IFlowToken.sol";
 import {IPrimeToken} from "./interfaces/IPrimeToken.sol";
 import {Reserve} from "./Reserve.sol";
+import {ProtocolUpgradeable} from "./upgrade/ProtocolUpgradeable.sol";
 
-contract PrimeMarket {
-    IFlowToken public immutable flow;
-    IPrimeToken public immutable prime;
-    Reserve public immutable reserve;
+contract PrimeMarket is ProtocolUpgradeable {
+    IFlowToken public flow;
+    IPrimeToken public prime;
+    Reserve public reserve;
 
-    uint256 public immutable baseEmissionBps;
-    uint256 public immutable circulationRewardBps;
-    uint256 public immutable saturationPower;
-    uint256 public immutable emissionExcludedSupply;
+    uint256 public baseEmissionBps;
+    uint256 public circulationRewardBps;
+    uint256 public saturationPower;
+    uint256 public emissionExcludedSupply;
 
     struct PrimeSellOrder {
         uint256 primeAmount;
@@ -39,6 +40,9 @@ contract PrimeMarket {
         uint256 indexed orderId, address indexed buyer, address indexed seller, uint256 primeAmount, uint256 flowPrice
     );
     event PrimeRedeemedThroughMarket(address indexed account, uint256 primeAmount, uint256 flowReleased);
+    event MarketParametersUpdated(
+        uint256 baseEmissionBps, uint256 circulationRewardBps, uint256 saturationPower, uint256 emissionExcludedSupply
+    );
 
     error OnlyFlow();
     error InvalidOrder();
@@ -48,21 +52,32 @@ contract PrimeMarket {
     error SelfTrade();
     error PriceBelowRedemptionValue();
     error EmissionExcludedSupplyTooHigh();
+    error ServiceWalletForbidden();
+    error InvalidProtocolAddress();
+    error InvalidMarketParameters();
+    error FlowTransferFailed();
 
     bool private locked;
     bool private settlingOrder;
 
-    constructor(
+    /// @custom:oz-upgrades-unsafe-allow constructor
+    constructor() {
+        _disableInitializers();
+    }
+
+    function initialize(
         IFlowToken flow_,
         IPrimeToken prime_,
         Reserve reserve_,
         uint256 baseEmissionBps_,
         uint256 circulationRewardBps_,
         uint256 saturationPower_,
-        uint256 emissionExcludedSupply_
-    ) {
-        if (saturationPower_ > 10) revert SaturationPowerTooHigh();
-        if (emissionExcludedSupply_ >= prime_.cap()) revert EmissionExcludedSupplyTooHigh();
+        uint256 emissionExcludedSupply_,
+        address owner_
+    ) external initializer {
+        _validateProtocolAddresses(flow_, prime_, reserve_);
+        _validateMarketParameters(prime_, baseEmissionBps_, circulationRewardBps_, saturationPower_, emissionExcludedSupply_);
+        __ProtocolUpgradeable_init(owner_);
         flow = flow_;
         prime = prime_;
         reserve = reserve_;
@@ -70,6 +85,21 @@ contract PrimeMarket {
         circulationRewardBps = circulationRewardBps_;
         saturationPower = saturationPower_;
         emissionExcludedSupply = emissionExcludedSupply_;
+        nextOrderId = 1;
+    }
+
+    function setMarketParameters(
+        uint256 baseEmissionBps_,
+        uint256 circulationRewardBps_,
+        uint256 saturationPower_,
+        uint256 emissionExcludedSupply_
+    ) external onlyOwner whenMutable {
+        _validateMarketParameters(prime, baseEmissionBps_, circulationRewardBps_, saturationPower_, emissionExcludedSupply_);
+        baseEmissionBps = baseEmissionBps_;
+        circulationRewardBps = circulationRewardBps_;
+        saturationPower = saturationPower_;
+        emissionExcludedSupply = emissionExcludedSupply_;
+        emit MarketParametersUpdated(baseEmissionBps_, circulationRewardBps_, saturationPower_, emissionExcludedSupply_);
     }
 
     modifier nonReentrant() {
@@ -79,7 +109,7 @@ contract PrimeMarket {
         locked = false;
     }
 
-    function onFlowTransfer(address from, address, uint256 grossAmount, uint256) external {
+    function onFlowTransfer(address from, address, uint256 grossAmount, uint256) external whenNotPaused {
         if (msg.sender != address(flow)) revert OnlyFlow();
         if (settlingOrder) return;
         uint256 rewardVolume = (grossAmount * circulationRewardBps) / 10_000;
@@ -89,7 +119,8 @@ contract PrimeMarket {
         }
     }
 
-    function placePrimeSellOrder(uint256 primeAmount, uint256 flowPrice) external {
+    function placePrimeSellOrder(uint256 primeAmount, uint256 flowPrice) external whenNotPaused {
+        if (flow.serviceWallets(msg.sender)) revert ServiceWalletForbidden();
         if (primeAmount == 0 || flowPrice == 0) revert InvalidOrder();
         if (prime.balanceOf(msg.sender) < primeAmount) revert InsufficientPrime();
         if (flowPrice < reserve.quoteRedeemFloor(primeAmount)) revert PriceBelowRedemptionValue();
@@ -118,7 +149,8 @@ contract PrimeMarket {
         emit PrimeSellOrderCancelled(orderId, msg.sender);
     }
 
-    function buyPrimeFromUser(address seller) external nonReentrant {
+    function buyPrimeFromUser(address seller) external nonReentrant whenNotPaused {
+        if (flow.serviceWallets(msg.sender) || flow.serviceWallets(seller)) revert ServiceWalletForbidden();
         if (seller == msg.sender) revert SelfTrade();
         PrimeSellOrder memory order = sellOrders[seller];
         if (order.primeAmount == 0 || order.flowPrice == 0) revert InvalidOrder();
@@ -134,21 +166,25 @@ contract PrimeMarket {
 
         prime.protocolBurn(seller, order.primeAmount);
         settlingOrder = true;
-        flow.transferFrom(msg.sender, seller, order.flowPrice);
+        if (!flow.transferFrom(msg.sender, seller, order.flowPrice)) revert FlowTransferFailed();
         settlingOrder = false;
         prime.protocolMint(msg.sender, order.primeAmount);
 
         emit PrimeSettledPeerToPeer(orderId, msg.sender, seller, order.primeAmount, order.flowPrice);
     }
 
-    function redeemPrime(uint256 primeAmount) external returns (uint256 flowReleased) {
+    function redeemPrime(uint256 primeAmount) external whenNotPaused returns (uint256 flowReleased) {
+        if (flow.serviceWallets(msg.sender)) revert ServiceWalletForbidden();
+        uint256 primeBefore = prime.balanceOf(msg.sender);
         flowReleased = reserve.redeemPrimeFor(msg.sender, primeAmount);
-        emit PrimeRedeemedThroughMarket(msg.sender, primeAmount, flowReleased);
+        emit PrimeRedeemedThroughMarket(msg.sender, primeBefore - prime.balanceOf(msg.sender), flowReleased);
     }
 
-    function redeemPrime(uint256 primeAmount, uint256 minFlowOut) external returns (uint256 flowReleased) {
+    function redeemPrime(uint256 primeAmount, uint256 minFlowOut) external whenNotPaused returns (uint256 flowReleased) {
+        if (flow.serviceWallets(msg.sender)) revert ServiceWalletForbidden();
+        uint256 primeBefore = prime.balanceOf(msg.sender);
         flowReleased = reserve.redeemPrimeFor(msg.sender, primeAmount, minFlowOut);
-        emit PrimeRedeemedThroughMarket(msg.sender, primeAmount, flowReleased);
+        emit PrimeRedeemedThroughMarket(msg.sender, primeBefore - prime.balanceOf(msg.sender), flowReleased);
     }
 
     function quotePrimeForFlow(uint256 flowVolume) external view returns (uint256) {
@@ -200,5 +236,25 @@ contract PrimeMarket {
         uint256 primeSupply = prime.totalSupply();
         if (primeSupply <= emissionExcludedSupply) return 0;
         return primeSupply - emissionExcludedSupply;
+    }
+
+    function _validateProtocolAddresses(IFlowToken flow_, IPrimeToken prime_, Reserve reserve_) internal view {
+        if (
+            address(flow_) == address(0) || address(prime_) == address(0) || address(reserve_) == address(0)
+                || address(flow_) == address(prime_) || address(flow_) == address(reserve_) || address(prime_) == address(reserve_)
+                || address(flow_).code.length == 0 || address(prime_).code.length == 0 || address(reserve_).code.length == 0
+        ) revert InvalidProtocolAddress();
+    }
+
+    function _validateMarketParameters(
+        IPrimeToken prime_,
+        uint256 baseEmissionBps_,
+        uint256 circulationRewardBps_,
+        uint256 saturationPower_,
+        uint256 emissionExcludedSupply_
+    ) internal view {
+        if (baseEmissionBps_ > 10_000 || circulationRewardBps_ > 10_000) revert InvalidMarketParameters();
+        if (saturationPower_ > 10) revert SaturationPowerTooHigh();
+        if (emissionExcludedSupply_ >= prime_.cap()) revert EmissionExcludedSupplyTooHigh();
     }
 }

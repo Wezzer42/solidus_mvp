@@ -4,7 +4,7 @@ pragma solidity ^0.8.24;
 abstract contract SimpleERC20 {
     string public name;
     string public symbol;
-    uint8 public immutable decimals;
+    uint8 public decimals;
     uint256 public totalSupply;
 
     mapping(address => uint256) public balanceOf;
@@ -16,12 +16,6 @@ abstract contract SimpleERC20 {
     error InsufficientBalance();
     error InsufficientAllowance();
     error ZeroAddress();
-
-    constructor(string memory name_, string memory symbol_, uint8 decimals_) {
-        name = name_;
-        symbol = symbol_;
-        decimals = decimals_;
-    }
 
     function approve(address spender, uint256 amount) public virtual returns (bool) {
         allowance[msg.sender][spender] = amount;

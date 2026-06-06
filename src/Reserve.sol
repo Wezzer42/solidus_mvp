@@ -3,87 +3,97 @@ pragma solidity ^0.8.24;
 
 import {IFlowToken} from "./interfaces/IFlowToken.sol";
 import {IPrimeToken} from "./interfaces/IPrimeToken.sol";
+import {ProtocolUpgradeable} from "./upgrade/ProtocolUpgradeable.sol";
 
-contract Reserve {
-    IFlowToken public immutable flow;
-    IPrimeToken public immutable prime;
-    address public owner;
-    address public pendingOwner;
+contract Reserve is ProtocolUpgradeable {
+    IFlowToken public flow;
+    IPrimeToken public prime;
     address public primeMarket;
 
-    // Redemption is always available.  Per-PRIME payout is the MAX of two linear signals:
-    //
-    //   AR signal (system stress):
-    //     AR >= maxRedeemActiveRatioBps  → 0
-    //     AR <= minRedeemActiveRatioBps  → 1
-    //     in between                    → linear
-    //
-    //   Scarcity signal (PRIME rarity vs cap):
-    //     primeSupply = 0    → 1   (fully scarce, each PRIME is precious)
-    //     primeSupply = cap  → 0   (fully diluted, no scarcity premium)
-    //     in between         → linear: (cap - supply) / cap
-    //
-    //   payout = maxClaimPerPrime × max(AR_factor, scarcity_factor)
-    uint256 public immutable maxRedeemActiveRatioBps;
-    uint256 public immutable minRedeemActiveRatioBps;
-    uint256 public immutable maxReleaseBps;
-    uint256 public immutable maxClaimPerPrime;
+    uint256 public maxRedeemActiveRatioBps;
+    uint256 public minRedeemActiveRatioBps;
+    uint256 public maxReleaseBps;
+    /// @dev Deprecated compatibility field. Redemption uses pro-rata × dual signal.
+    uint256 public maxClaimPerPrime;
 
     uint256 public releaseBlock;
     uint256 public releasedInBlock;
 
     event PrimeRedeemed(address indexed account, uint256 primeBurned, uint256 flowReleased, uint256 activeRatioBps);
     event PrimeMarketSet(address indexed primeMarket);
-    event OwnershipTransferStarted(address indexed currentOwner, address indexed pendingOwner);
-    event OwnershipTransferred(address indexed previousOwner, address indexed newOwner);
+    event ReserveParametersUpdated(
+        uint256 maxRedeemActiveRatioBps, uint256 minRedeemActiveRatioBps, uint256 maxReleaseBps
+    );
 
-    error NotOwner();
-    error NotPendingOwner();
     error NotPrimeMarket();
     error AlreadyConfigured();
     error ReleaseNotEnabled();
     error SlippageExceeded();
     error NothingToRedeem();
+    error ServiceWalletForbidden();
+    error InvalidProtocolAddress();
+    error InvalidReserveParameters();
 
-    constructor(
+    /// @custom:oz-upgrades-unsafe-allow constructor
+    constructor() {
+        _disableInitializers();
+    }
+
+    function initialize(
         IFlowToken flow_,
         IPrimeToken prime_,
         uint256 maxRedeemActiveRatioBps_,
         uint256 minRedeemActiveRatioBps_,
         uint256 maxReleaseBps_,
-        uint256 maxClaimPerPrime_
-    ) {
+        uint256 maxClaimPerPrime_,
+        address owner_
+    ) external initializer {
+        _validateProtocolAddresses(flow_, prime_);
+        _validateReserveParameters(maxRedeemActiveRatioBps_, minRedeemActiveRatioBps_, maxReleaseBps_);
+        __ProtocolUpgradeable_init(owner_);
         flow = flow_;
         prime = prime_;
-        owner = msg.sender;
         maxRedeemActiveRatioBps = maxRedeemActiveRatioBps_;
         minRedeemActiveRatioBps = minRedeemActiveRatioBps_;
         maxReleaseBps = maxReleaseBps_;
         maxClaimPerPrime = maxClaimPerPrime_;
     }
 
-    modifier onlyOwner() {
-        if (msg.sender != owner) revert NotOwner();
-        _;
+    function setReserveParameters(
+        uint256 maxRedeemActiveRatioBps_,
+        uint256 minRedeemActiveRatioBps_,
+        uint256 maxReleaseBps_
+    ) external onlyOwner whenMutable {
+        _validateReserveParameters(maxRedeemActiveRatioBps_, minRedeemActiveRatioBps_, maxReleaseBps_);
+        maxRedeemActiveRatioBps = maxRedeemActiveRatioBps_;
+        minRedeemActiveRatioBps = minRedeemActiveRatioBps_;
+        maxReleaseBps = maxReleaseBps_;
+        emit ReserveParametersUpdated(maxRedeemActiveRatioBps_, minRedeemActiveRatioBps_, maxReleaseBps_);
     }
 
-    function setPrimeMarket(address primeMarket_) external onlyOwner {
+    function setPrimeMarket(address primeMarket_) external onlyOwner whenMutable {
         if (primeMarket != address(0)) revert AlreadyConfigured();
+        if (primeMarket_ == address(0) || primeMarket_.code.length == 0) revert InvalidProtocolAddress();
         primeMarket = primeMarket_;
         emit PrimeMarketSet(primeMarket_);
     }
 
-    function transferOwnership(address newOwner) external onlyOwner {
-        pendingOwner = newOwner;
-        emit OwnershipTransferStarted(owner, newOwner);
+    function _validateProtocolAddresses(IFlowToken flow_, IPrimeToken prime_) internal view {
+        if (
+            address(flow_) == address(0) || address(prime_) == address(0) || address(flow_) == address(prime_)
+                || address(flow_).code.length == 0 || address(prime_).code.length == 0
+        ) revert InvalidProtocolAddress();
     }
 
-    function acceptOwnership() external {
-        if (msg.sender != pendingOwner) revert NotPendingOwner();
-        address previousOwner = owner;
-        owner = msg.sender;
-        pendingOwner = address(0);
-        emit OwnershipTransferred(previousOwner, msg.sender);
+    function _validateReserveParameters(
+        uint256 maxRedeemActiveRatioBps_,
+        uint256 minRedeemActiveRatioBps_,
+        uint256 maxReleaseBps_
+    ) internal pure {
+        if (
+            maxRedeemActiveRatioBps_ > 10_000 || minRedeemActiveRatioBps_ > 10_000
+                || minRedeemActiveRatioBps_ >= maxRedeemActiveRatioBps_ || maxReleaseBps_ == 0 || maxReleaseBps_ > 10_000
+        ) revert InvalidReserveParameters();
     }
 
     function reserveBalance() public view returns (uint256) {
@@ -96,19 +106,7 @@ contract Reserve {
         return (flow.activeSupply() * 10_000) / supply;
     }
 
-    /// @notice Per-PRIME payout (in FLOW wei) at the given active-ratio (in bps).
-    ///
-    ///         Two independent signals are normalised to [0, 1e18]; the higher wins:
-    ///
-    ///           AR factor      = (maxAR - currentAR) / (maxAR - minAR)   clamped [0,1]
-    ///           scarcity factor = (cap - primeSupply) / cap               [0,1]
-    ///
-    ///         payout = maxClaimPerPrime × max(arFactor, scarcityFactor)
-    ///
-    ///         This ensures that even at healthy AR, very scarce PRIME retains full
-    ///         redemption value — bootstrapping the economy and rewarding last holders.
-    function linearPayoutPerPrime(uint256 arBps) public view returns (uint256) {
-        // AR factor
+    function redemptionSignal(uint256 arBps) public view returns (uint256) {
         uint256 arFactor;
         if (arBps <= minRedeemActiveRatioBps) {
             arFactor = 1e18;
@@ -118,13 +116,20 @@ contract Reserve {
             arFactor = (deficitBps * 1e18) / rangeBps;
         }
 
-        // Scarcity factor: (cap - supply) / cap, linear [0,1]
         uint256 primeCap = prime.cap();
         uint256 primeSupply = prime.totalSupply();
         uint256 scarcityFactor = primeSupply >= primeCap ? 0 : ((primeCap - primeSupply) * 1e18) / primeCap;
 
-        uint256 factor = arFactor > scarcityFactor ? arFactor : scarcityFactor;
-        return (maxClaimPerPrime * factor) / 1e18;
+        return arFactor > scarcityFactor ? arFactor : scarcityFactor;
+    }
+
+    function linearPayoutPerPrime(uint256 arBps) public view returns (uint256) {
+        uint256 primeSupply = prime.totalSupply();
+        uint256 currentReserve = reserveBalance();
+        if (primeSupply == 0 || currentReserve == 0) return 0;
+
+        uint256 proRataPerPrime = (currentReserve * 1e18) / primeSupply;
+        return (proRataPerPrime * redemptionSignal(arBps)) / 1e18;
     }
 
     function quoteRedeemFloor(uint256 primeAmount) public view returns (uint256) {
@@ -132,13 +137,8 @@ contract Reserve {
         uint256 currentReserve = reserveBalance();
         if (primeAmount == 0 || primeSupply == 0 || currentReserve == 0) return 0;
 
-        uint256 currentAR = activeRatioBps();
-        uint256 perPrimePayout = linearPayoutPerPrime(currentAR);
-        if (perPrimePayout == 0) return 0;
-
         uint256 proRataClaim = (currentReserve * primeAmount) / primeSupply;
-        uint256 perPrimeClaim = (primeAmount * perPrimePayout) / 1e18;
-        return proRataClaim < perPrimeClaim ? proRataClaim : perPrimeClaim;
+        return (proRataClaim * redemptionSignal(activeRatioBps())) / 1e18;
     }
 
     function quoteRedeem(uint256 primeAmount) public view returns (uint256) {
@@ -149,9 +149,6 @@ contract Reserve {
 
         uint256 currentAR = activeRatioBps();
 
-        // Block budget: capped by a per-block rate limit and a driver-based ceiling.
-        // Driver = max(AR deficit, PRIME scarcity) so that scarce PRIME can always
-        // unlock budget even when AR is healthy.
         uint256 maxReserveRelease = (currentReserve * maxReleaseBps) / 10_000;
         uint256 arDeficitBps = maxRedeemActiveRatioBps > currentAR ? maxRedeemActiveRatioBps - currentAR : 0;
         uint256 primeCap = prime.cap();
@@ -167,21 +164,31 @@ contract Reserve {
         return rawClaim < budget ? rawClaim : budget;
     }
 
-    function redeemPrime(uint256 primeAmount) external returns (uint256 flowReleased) {
+    function quoteRedeemBurn(uint256 primeAmount) public view returns (uint256 flowReleased, uint256 primeBurned) {
+        uint256 floor = quoteRedeemFloor(primeAmount);
+        flowReleased = quoteRedeem(primeAmount);
+        if (flowReleased == 0 || floor == 0) return (flowReleased, 0);
+        if (flowReleased >= floor) return (flowReleased, primeAmount);
+
+        primeBurned = ((primeAmount * flowReleased) + floor - 1) / floor;
+    }
+
+    function redeemPrime(uint256 primeAmount) external whenNotPaused returns (uint256 flowReleased) {
         return _redeemPrime(msg.sender, primeAmount, 0);
     }
 
-    function redeemPrime(uint256 primeAmount, uint256 minFlowOut) external returns (uint256 flowReleased) {
+    function redeemPrime(uint256 primeAmount, uint256 minFlowOut) external whenNotPaused returns (uint256 flowReleased) {
         return _redeemPrime(msg.sender, primeAmount, minFlowOut);
     }
 
-    function redeemPrimeFor(address account, uint256 primeAmount) external returns (uint256 flowReleased) {
+    function redeemPrimeFor(address account, uint256 primeAmount) external whenNotPaused returns (uint256 flowReleased) {
         if (msg.sender != primeMarket) revert NotPrimeMarket();
         return _redeemPrime(account, primeAmount, 0);
     }
 
     function redeemPrimeFor(address account, uint256 primeAmount, uint256 minFlowOut)
         external
+        whenNotPaused
         returns (uint256 flowReleased)
     {
         if (msg.sender != primeMarket) revert NotPrimeMarket();
@@ -192,8 +199,10 @@ contract Reserve {
         internal
         returns (uint256 flowReleased)
     {
+        if (flow.serviceWallets(account)) revert ServiceWalletForbidden();
         if (primeAmount == 0) revert NothingToRedeem();
-        flowReleased = quoteRedeem(primeAmount);
+        uint256 primeBurned;
+        (flowReleased, primeBurned) = quoteRedeemBurn(primeAmount);
         if (flowReleased == 0) revert ReleaseNotEnabled();
         if (flowReleased < minFlowOut) revert SlippageExceeded();
 
@@ -202,9 +211,9 @@ contract Reserve {
             releasedInBlock = 0;
         }
         releasedInBlock += flowReleased;
-        prime.protocolBurn(account, primeAmount);
+        prime.protocolBurn(account, primeBurned);
         flow.reserveTransfer(account, flowReleased);
 
-        emit PrimeRedeemed(account, primeAmount, flowReleased, activeRatioBps());
+        emit PrimeRedeemed(account, primeBurned, flowReleased, activeRatioBps());
     }
 }

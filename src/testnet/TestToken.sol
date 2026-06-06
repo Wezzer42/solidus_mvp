@@ -13,7 +13,10 @@ contract TestToken is SimpleERC20 {
     error NotOwner();
     error NotPendingOwner();
 
-    constructor(string memory name_, string memory symbol_, uint256 initialSupply_) SimpleERC20(name_, symbol_, 18) {
+    constructor(string memory name_, string memory symbol_, uint256 initialSupply_) {
+        name = name_;
+        symbol = symbol_;
+        decimals = 18;
         owner = msg.sender;
         _mint(msg.sender, initialSupply_);
     }

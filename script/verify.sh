@@ -1,52 +1,30 @@
 #!/usr/bin/env bash
-# Verifies all Solidus contracts on Base Sepolia Basescan.
+# Verifies Solidus implementation contracts on Base Sepolia.
+# Basescan can then detect the ERC-1967 proxy/implementation relationship.
 set -euo pipefail
 
 source .env
 
 CHAIN=84532
 
-# Fill these from broadcast/DeploySolidus.s.sol/84532/run-latest.json after deployment.
-FLOW=${FLOW_ADDRESS:?set FLOW_ADDRESS}
-PRIME=${PRIME_ADDRESS:?set PRIME_ADDRESS}
-RESERVE=${RESERVE_ADDRESS:?set RESERVE_ADDRESS}
-MARKET=${MARKET_ADDRESS:?set MARKET_ADDRESS}
+FLOW_IMPL=${FLOW_IMPL:?set FLOW_IMPL}
+PRIME_IMPL=${PRIME_IMPL:?set PRIME_IMPL}
+RESERVE_IMPL=${RESERVE_IMPL:?set RESERVE_IMPL}
+MARKET_IMPL=${MARKET_IMPL:?set MARKET_IMPL}
 
-echo "==> Verifying FlowToken ($FLOW)"
-forge verify-contract \
-  --chain $CHAIN \
-  --etherscan-api-key "$BASESCAN_API_KEY" \
-  --constructor-args $(cast abi-encode "constructor(uint256,uint256,uint256,uint256)" \
-    10000000000000000000000000000 10 2592000 100) \
-  $FLOW \
-  src/FlowToken.sol:FlowToken
+verify() {
+  local address=$1
+  local contract=$2
+  forge verify-contract \
+    --chain "$CHAIN" \
+    --etherscan-api-key "$BASESCAN_API_KEY" \
+    "$address" \
+    "$contract"
+}
 
-echo "==> Verifying PrimeToken ($PRIME)"
-forge verify-contract \
-  --chain $CHAIN \
-  --etherscan-api-key "$BASESCAN_API_KEY" \
-  --constructor-args $(cast abi-encode "constructor(uint256)" \
-    1200000000000000000000000000) \
-  $PRIME \
-  src/PrimeToken.sol:PrimeToken
+verify "$FLOW_IMPL" src/FlowToken.sol:FlowToken
+verify "$PRIME_IMPL" src/PrimeToken.sol:PrimeToken
+verify "$RESERVE_IMPL" src/Reserve.sol:Reserve
+verify "$MARKET_IMPL" src/PrimeMarket.sol:PrimeMarket
 
-echo "==> Verifying Reserve ($RESERVE)"
-forge verify-contract \
-  --chain $CHAIN \
-  --etherscan-api-key "$BASESCAN_API_KEY" \
-  --constructor-args $(cast abi-encode "constructor(address,address,uint256,uint256,uint256,uint256)" \
-    $FLOW $PRIME 9000 4000 250 5000000000000000000) \
-  $RESERVE \
-  src/Reserve.sol:Reserve
-
-echo "==> Verifying PrimeMarket ($MARKET)"
-forge verify-contract \
-  --chain $CHAIN \
-  --etherscan-api-key "$BASESCAN_API_KEY" \
-  --constructor-args $(cast abi-encode "constructor(address,address,address,uint256,uint256,uint256,uint256)" \
-    $FLOW $PRIME $RESERVE 50 2000 4 240000000000000000000000000) \
-  $MARKET \
-  src/PrimeMarket.sol:PrimeMarket
-
-echo ""
-echo "==> Done. https://sepolia.basescan.org"
+echo "Verified implementations. Proxies should be detected as ERC-1967 proxies by Basescan."
